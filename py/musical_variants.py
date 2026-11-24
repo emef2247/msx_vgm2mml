@@ -354,6 +354,89 @@ def _project_opl3(performance, *, force=False, dcsg_gain=.25,
     return rows,prefix,dict(losses),plan
 
 
+def _sounding_chips(performance):
+    by_id={d.device_id:d.chip for d in performance.devices}
+    present={by_id[u.device_id] for u in performance.units}
+    present|={by_id[e.device_id] for e in performance.percussion}
+    present|={p.chip for p in performance.pcm_packets}
+    return present
+
+
+def _project_opl3_layer(performance, *, force=False, include_psg=False):
+    """The OPL3 FM projection as one layer of the layered stack.
+
+    Mirrors the FM and waveform parts of the opl3 base profile
+    (see _project_opl3) without its PSG/OPLL auxiliary lanes or
+    PCM handling, which the layered profile projects once.  The
+    gate is the base profile's: a sounding chip with no OPL3
+    projection raises, and the layered caller records the layer
+    as unavailable instead of failing the whole profile.
+    """
+    from musical_opl3_target import project_opl3_fm
+    allowed={'opll','y8950','ymf262','psg','dcsg','nesapu','huc6280','segapcm'}
+    present=_sounding_chips(performance)
+    bad=sorted(present-allowed)
+    if bad:raise ValueError('opl3 layer has no projection for '+', '.join(bad))
+    rows=[];losses=Counter()
+    fm_rows,fm_losses,allocation=project_opl3_fm(performance,force=force)
+    rows.extend(fm_rows);losses.update(fm_losses)
+    wave_allocation={}
+    wave_chips={'nesapu','huc6280'}&present
+    if include_psg and 'psg' in present:wave_chips.add('psg')
+    if wave_chips:
+        wave_rows,wave_losses,wave_allocation=project_waves(performance,'opl3',14318180,
+            reserved=set(allocation.values()),force=True,
+            chips=tuple(sorted(wave_chips)))
+        if wave_losses.get('wave_channel_capacity_units_omitted') and not force:
+            raise ValueError('Waveform voices exceed OPL3 FM capacity (use --force for explicit omission)')
+        rows.extend(wave_rows);losses.update(wave_losses)
+    if not any(row['order']!=-2 for row in rows):
+        # Nothing projects to this layer; drop the OPL3 mode
+        # setup rows the FM projection emits unconditionally.
+        rows=[]
+    plan=dict(clock_hz=14318180,
+        fm_allocation={str(k):v for k,v in allocation.items()},
+        waveform_allocation={str(k):v for k,v in wave_allocation.items()},
+        losses=dict(losses))
+    return rows,losses,plan
+
+
+def _project_y8950_layer(performance, *, force=False, include_psg=False):
+    """The MSX-AUDIO (Y8950) FM projection as one layered layer.
+
+    Mirrors the FM and waveform parts of the msxaudio base
+    profile (see _project_msxaudio) without its PSG/OPLL
+    auxiliary lanes or Delta-T handling, which the layered
+    profile projects once.  The gate is the base profile's: a
+    sounding chip with no Y8950 projection raises, and the
+    layered caller records the layer as unavailable instead of
+    failing the whole profile.
+    """
+    from musical_opl_target import project_opl_fm
+    allowed={'y8950','opll','psg','dcsg','msm6258','nesapu','huc6280','segapcm'}
+    present=_sounding_chips(performance)
+    bad=sorted(present-allowed)
+    if bad:raise ValueError('y8950 layer has no projection for '+', '.join(bad))
+    rows=[];losses=Counter()
+    fm_rows,fm_losses,allocation=project_opl_fm(performance,force=force)
+    rows.extend(fm_rows);losses.update(fm_losses)
+    wave_allocation={}
+    wave_chips={'nesapu','huc6280'}&present
+    if include_psg and 'psg' in present:wave_chips.add('psg')
+    if wave_chips:
+        wave_rows,wave_losses,wave_allocation=project_waves(performance,'y8950',3579545,
+            reserved=set(allocation.values()),force=True,
+            chips=tuple(sorted(wave_chips)))
+        if wave_losses.get('wave_channel_capacity_units_omitted') and not force:
+            raise ValueError('Waveform voices exceed Y8950 FM capacity (use --force for explicit omission)')
+        rows.extend(wave_rows);losses.update(wave_losses)
+    plan=dict(clock_hz=3579545,
+        fm_allocation={str(k):v for k,v in allocation.items()},
+        waveform_allocation={str(k):v for k,v in wave_allocation.items()},
+        losses=dict(losses))
+    return rows,losses,plan
+
+
 def project_variant(performance, profile, *, force=False, dcsg_gain=.25, opna_law=False,
                     soundcore_levels=False, volume_offsets=None):
     offsets = _volume_offsets(volume_offsets)
@@ -444,6 +527,26 @@ def project_variant(performance, profile, *, force=False, dcsg_gain=.25, opna_la
             melody_tl_offset=offsets[target_chip+'_melody'])
         rows.extend(fm);losses.update(fm_losses)
         fm_layers[target_chip]=layer_plan
+    if profile=='layered':
+        # Layered stacks every FM projection of the source, not
+        # only the OPM/OPNA pair (owner, 2026-11-25): the OPL3 and
+        # MSX-AUDIO projections join as further layers for the
+        # sources their base profiles support.  A layer whose gate
+        # or capacity does not admit the source is recorded in
+        # fm_layers with its reason instead of failing the whole
+        # profile; the OPM/OPNA core layers are unchanged.
+        for layer_name,layer_fn,layer_clock in (
+                ('opl3',_project_opl3_layer,14318180),
+                ('y8950',_project_y8950_layer,3579545)):
+            try:
+                layer_rows,layer_losses,layer_plan=layer_fn(fm_performance,
+                    force=force,include_psg=real_psg)
+            except ValueError as error:
+                fm_layers[layer_name]=dict(clock_hz=layer_clock,
+                    unavailable=str(error))
+                continue
+            rows.extend(layer_rows);losses.update(layer_losses)
+            fm_layers[layer_name]=layer_plan
     opll_fm_device=next((d.device_id for d in performance.devices if d.chip=='opll' and
         any(u.device_id==d.device_id and u.section=='fm' for u in performance.units)),None)
     # Layered stacks every FM source (owner, 2026-11-14): when the

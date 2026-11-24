@@ -136,6 +136,25 @@ class ExportMgsVgmVariantsTests(unittest.TestCase):
                              report['summaries']['makoto']['plan']['pcm'])
             self.assertEqual(variant_rows(out)[0]['status'], 'success')
 
+    def test_opll_layered_stacks_opl3_and_msxaudio_layers(self):
+        fixture = ROOT / 'tests/fixtures/public/opll/custom_voice/custom_voice.vgm'
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); source = root / 'song.vgm'; source.write_bytes(fixture.read_bytes())
+            out = root / 'out'
+            self.run_main(source, '--outdir', out, '--vgm-variants', '--force', '--skip-keyon-counts')
+            report = assert_profiles(self, out, ('sfg01', 'makoto', 'misato', 'msxaudio', 'opl3', 'layered'))
+            layered = (out / 'vgm-variants/layered/song.vgm').read_bytes()
+            # Header clocks: OPM, OPNA, Y8950 and OPL3 all present.
+            self.assertEqual(struct.unpack_from('<I', layered, 0x30)[0], 3579545)
+            self.assertEqual(struct.unpack_from('<I', layered, 0x48)[0], 8000000)
+            self.assertEqual(struct.unpack_from('<I', layered, 0x58)[0], 3579545)
+            self.assertEqual(struct.unpack_from('<I', layered, 0x5c)[0], 14318180)
+            layers = report['summaries']['layered']['plan']['fm_layers']
+            self.assertIn('opl3', layers)
+            self.assertIn('y8950', layers)
+            self.assertNotIn('unavailable', layers['opl3'])
+            self.assertNotIn('unavailable', layers['y8950'])
+
     def test_public_psg_fixture_publishes_base_and_layered_profiles_without_failing_mgs(self):
         fixture = ROOT / 'tests/fixtures/public/psg/scale_rom1/scale_rom1.vgm'
         with tempfile.TemporaryDirectory() as tmp:
