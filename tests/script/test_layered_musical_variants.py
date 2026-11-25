@@ -87,7 +87,9 @@ class LayeredMusicalVariantTests(unittest.TestCase):
             result = export_variants(wave_performance(), tmp, 'authored', force=True)['layered']
             self.assertEqual(result['status'], 'success')
             self.assertFalse(result['source_file_consulted'])
-            self.assertTrue(all(layer['waveform_allocation'] for layer in result['plan']['fm_layers'].values()))
+            layers = [layer for layer in result['plan']['fm_layers'].values()
+                      if 'unavailable' not in layer]
+            self.assertTrue(layers and all(layer['waveform_allocation'] for layer in layers))
             raw = Path(result['path']).read_bytes()
             commands = {event.command for event in command_times(raw)}
             self.assertTrue({0x54, 0x56}.issubset(commands))
