@@ -119,7 +119,7 @@ def _op_owner(ch, slot):
     """(channel, slot) owning chain operator `slot` of a 4-op unit."""
     if slot % 2 == 0:
         return ch, slot // 2
-    return ch + 1, slot // 2
+    return ch + 3, slot // 2
 
 
 def project_opl3_fm(performance, *, force=False):
@@ -160,15 +160,15 @@ def project_opl3_fm(performance, *, force=False):
             ops = dict(voice.parameters).get('operators', ()) if voice else ()
             reserved.add(unit.channel)
             if len(ops) == 4:
-                reserved.add(unit.channel + 1)
+                reserved.add(unit.channel + 3)
     pair_mask = 0
     for ch in reserved:
         bank, local = divmod(ch, 9)
-        if local in (1, 4, 7) and (ch - 1) in reserved:
-            primary = local - 1
+        if local in (3, 4, 5) and (ch - 3) in reserved:
+            primary = local - 3
             if any(u.device_id in {d.device_id for d in native_devices}
-                   and u.channel == ch - 1 for u in performance.units):
-                pair_mask |= 1 << (bank * 3 + primary // 3)
+                   and u.channel == ch - 3 for u in performance.units):
+                pair_mask |= 1 << (bank * 3 + primary)
     emit_setup(0x05, 1, 1, 'OPL3 mode enable')
     if pair_mask:
         emit_setup(0x04, pair_mask, 1, 'OPL3 four-op pair enable')
@@ -190,12 +190,12 @@ def project_opl3_fm(performance, *, force=False):
             width = 2 if len(p.get('operators', ())) == 4 else 1
             free = [ch for ch in range(18)
                     if ch not in local_map.values() and ch not in reserved
-                    and (width == 1 or (ch % 9 in (0, 3, 6) and ch + 1 not in local_map.values()
-                                        and ch + 1 not in reserved))]
+                    and (width == 1 or (ch % 9 in (0, 1, 2) and ch + 3 not in local_map.values()
+                                        and ch + 3 not in reserved))]
             if free:
                 local_map[lane] = free[0]
                 if width == 2:
-                    reserved.add(free[0] + 1)
+                    reserved.add(free[0] + 3)
         if len(local_map) < len(lanes) and not force:
             raise ValueError('YMF262 FM target capacity exceeded; force permits explicitly reported lane omission')
         allocation.update({str(k): v for k, v in local_map.items()})
@@ -245,7 +245,7 @@ def project_opl3_fm(performance, *, force=False):
                     emit(unit, sample, -0.5, ch, 0xc0 + ch % 9,
                          (left << 5) | (right << 4) | (fb << 1) | cnt_p,
                          'OPL3 voice feedback/connection')
-                    emit(unit, sample, -0.5, ch + 1, 0xc0 + (ch + 1) % 9,
+                    emit(unit, sample, -0.5, ch + 3, 0xc0 + (ch + 3) % 9,
                          (left << 5) | (right << 4) | cnt_s,
                          'OPL3 voice connection (secondary)')
                 else:
