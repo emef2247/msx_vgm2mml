@@ -897,6 +897,20 @@ def _song_fits(performance, target, notes, cache_tag='scc'):
                 representative=dict(hz=round(rep['hz'], 1),
                                     dur_ticks=rep['dur_ticks'],
                                     peak=rep['peak']))
+            # The fitted envelope's realized per-tick level curve at the
+            # representative note.  Projections bend this curve onto each
+            # note's own volume trajectory with carrier level writes.
+            ticks = int(round(rep['dur_ticks']))
+            if target == 'opl3':
+                _opl3_eg_probe(patch, trim, eg, rep['hz'], ticks,
+                               rep['peak'], tmp / 'eg_curve.vgm')
+            else:
+                _fm_eg_probe(target, patch, trim, eg, rep['hz'], ticks,
+                             rep['peak'], tmp / 'eg_curve.vgm')
+            _render(target, tmp / 'eg_curve.vgm', tmp / 'eg_curve.wav')
+            rate, samples = _read_wav_mono(tmp / 'eg_curve.wav')
+            result['waves'][whex]['eg_curve'] = _tick_rms_db(
+                rate, samples, ticks + 6)[:ticks]
     _fit_cache[key] = result
     return result
 
@@ -922,6 +936,33 @@ def _note_eg(fits, note):
         return fits['c_eg']
     entry = fits['egs'].get(note['wave'])
     return entry['eg'] if entry else fits['c_eg']
+
+
+def _traj_steps(fits, note, ticks):
+    """Carrier level corrections (0.75 dB steps) bending the fitted
+    envelope's realized curve onto this note's own volume trajectory.
+
+    Returns [(tick, steps)] change points, empty when the note already
+    follows the fitted envelope.  The reference is the fitted envelope
+    rendered at the waveform's representative note (the wave's
+    'eg_curve'); constant-envelope notes use a flat reference.
+    """
+    if ticks < 1 or not note['traj']:
+        return []
+    curve = None
+    if note['etype'] != 'C':
+        curve = (fits['waves'].get(note['wave']) or {}).get('eg_curve')
+    tgt = _target_db(note['traj'])
+    out = []
+    prev = 0
+    for k in range(ticks):
+        ref = curve[min(k, len(curve) - 1)] if curve else 0.0
+        want = tgt[min(k, len(tgt) - 1)]
+        steps = max(-16, min(40, int(round((ref - want) / 0.75))))
+        if steps != prev:
+            out.append((k, steps))
+            prev = steps
+    return out
 
 
 def _record(unit, sample, command, reason, order=0):
@@ -1006,12 +1047,14 @@ def _project_opl3_v2(performance, reserved, notes, losses, *, label,
             def emit(at, ch, reg, val, reason, order=0):
                 rows.append(_record(unit, at, _opl3_command(ch, reg, val),
                                     reason, order))
+            carrier_tl = []
             for slot, name in enumerate(('A', 'B', 'C', 'D')):
                 ch, oslot = owners[slot]
                 off = _OPL3_OFFSETS[ch % 9] + 3 * oslot
                 mult, tl, ws = patch['ops'][name]
                 if name in ('B', 'D'):
                     tl = max(0, min(63, tl + wave['trim'] + att))
+                    carrier_tl.append((ch, 0x40 + off, tl))
                 emit(n['a'], ch, 0x20 + off, (eg['s'] << 5) | mult,
                      f'{label} operator flags', -0.5)
                 emit(n['a'], ch, 0x40 + off, tl,
@@ -1030,6 +1073,12 @@ def _project_opl3_v2(performance, reserved, notes, losses, *, label,
                  f'{label} pitch low')
             emit(n['a'], primary, 0xB0 + primary % 9,
                  0x20 | (block << 2) | (fnum >> 8), f'{label} pitch and gate')
+            ticks = int(round((end - n['a']) / TICK))
+            for k, steps in _traj_steps(fits, n, ticks):
+                for ch, reg, base in carrier_tl:
+                    emit(n['a'] + k * TICK, ch, reg,
+                         max(0, min(63, base + steps)),
+                         f'{label} envelope tracking', -0.4)
             for slot in range(4):
                 ch, oslot = owners[slot]
                 off = _OPL3_OFFSETS[ch % 9] + 3 * oslot
@@ -1100,11 +1149,14 @@ def _project_fm_v2(performance, target_chip, clock, reserved, notes,
                                              reason, order))
                 emit(n['a'], 0x20 + t, 0xC0 | (fb << 3) | 4,
                      f'{label} connection', -0.5)
+                carrier_tl = []
                 for bi, bank in enumerate(_FM_BANKS):
                     mul, tl = patch['ops'][bank]
                     if bank in _FM_CARRIERS:
                         tl = max(0, min(127, tl + wave['trim'] + att))
                     off = bi * 8 + t
+                    if bank in _FM_CARRIERS:
+                        carrier_tl.append((0x60 + off, tl))
                     emit(n['a'], 0x40 + off, mul, f'{label} operator multiple', -0.5)
                     emit(n['a'], 0x60 + off, tl, f'{label} operator level', -0.5)
                     emit(n['a'], 0x80 + off, 31, f'{label} operator attack', -0.5)
@@ -1116,6 +1168,12 @@ def _project_fm_v2(performance, target_chip, clock, reserved, notes,
                 emit(n['a'], 0x28 + t, kc, f'{label} pitch')
                 emit(n['a'], 0x30 + t, kf, f'{label} pitch fraction')
                 emit(n['a'], 0x08, 0x78 | t, f'{label} gate start')
+                ticks = int(round((end - n['a']) / TICK))
+                for k, steps in _traj_steps(fits, n, ticks):
+                    for reg, base in carrier_tl:
+                        emit(n['a'] + k * TICK, reg,
+                             max(0, min(127, base + steps)),
+                             f'{label} envelope tracking', -0.4)
                 emit(end, 0x08, t, f'{label} gate end', -1)
             else:
                 port, local = divmod(t, 3)
@@ -1127,11 +1185,14 @@ def _project_fm_v2(performance, target_chip, clock, reserved, notes,
                 emit(n['a'], 0xB0 + local, (fb << 3) | 4,
                      f'{label} connection', -0.5)
                 emit(n['a'], 0xB4 + local, 0xC0, f'{label} stereo', -0.5)
+                carrier_tl = []
                 for bi, bank in enumerate(_FM_BANKS):
                     mul, tl = patch['ops'][bank]
                     if bank in _FM_CARRIERS:
                         tl = max(0, min(127, tl + wave['trim'] + att))
                     off = bi * 4 + local
+                    if bank in _FM_CARRIERS:
+                        carrier_tl.append((0x40 + off, tl))
                     emit(n['a'], 0x30 + off, mul, f'{label} operator multiple', -0.5)
                     emit(n['a'], 0x40 + off, tl, f'{label} operator level', -0.5)
                     emit(n['a'], 0x50 + off, 31, f'{label} operator attack', -0.5)
@@ -1146,6 +1207,12 @@ def _project_fm_v2(performance, target_chip, clock, reserved, notes,
                      f'{label} pitch low commit')
                 chbits = (t % 3) | ((t // 3) << 2)
                 emit(n['a'], 0x28, 0xF0 | chbits, f'{label} gate start')
+                ticks = int(round((end - n['a']) / TICK))
+                for k, steps in _traj_steps(fits, n, ticks):
+                    for reg, base in carrier_tl:
+                        emit(n['a'] + k * TICK, reg,
+                             max(0, min(127, base + steps)),
+                             f'{label} envelope tracking', -0.4)
                 emit(end, 0x28, chbits, f'{label} gate end', -1)
     plan = _fits_plan(fits, prefix)
     plan[f'{prefix}_allocation'] = {str(k): v for k, v in allocation.items()}
