@@ -1,3 +1,37 @@
+# SCC-to-FM parametric projection (2026-11-26)
+
+New opt-in `--scc-fm-parametric` for --vgm-variants, on branch
+claude/scc-fm-parametric (stacked on claude/rename-psgscc-to-scc).
+py/scc_parametric.py ports the standalone experiment into the conversion
+path, standard library only: each SCC waveform's harmonics are fit to a
+4-op patch by render comparison (Nuked for OPL3, IKAOPM RTL for OPM,
+ymfm for OPNA), and the software-envelope trajectory of one representative
+note per waveform is fit to the target EG. Default off; existing routes
+unchanged. Applies to opl3, sfg01, makoto and the FM layers of layered /
+scc_layered. msxaudio has no SCC projection and stays unavailable for SCC
+sources. Renderer paths resolve via MSX_SCCFM_NUKED_RENDER /
+MSX_SCCFM_IKAOPM_SIM / MSX_SCCFM_VGM2WAV, falling back to this VM's
+development paths; a missing renderer makes only that profile/layer
+unavailable with a reason. Fits are cached per (target, source sha)
+within one export. The OPL3 route emits its own pair-enable and
+waveform-select-enable rows; placements are suppressed so no 2-op extras
+are added.
+
+SALAMD01 verification (this VM): export succeeds for opl3 / sfg01 /
+makoto / layered / scc_layered in ~23 min (OPM RTL fits dominate).
+Key-on register snapshots against the experiment VGMs: OPL3 identical
+at all 1372 key-ons; OPM identical except waveform B D1R (representative
+selection is generalized from the experiment and the integrated EG
+scores better on its own representative); OPNA identical except
+waveform B D2R by one step and pitch block/fnum normalization (sounding
+pitch matches; variant clock 8 MHz vs the experiment's 7987200).
+The 3 failures in the focused variant test modules are pre-existing on
+the base branch (verified by stash). No listening claim.
+
+Next allowed action: owner converts with --vgm-variants
+--scc-fm-parametric and listens. Do not make the flag a default or
+change the representative-selection rule without owner direction.
+
 # OPM + MSM6258 musical cartridge variants (2026-11-09)
 
 Implemented target checkpoint e4d6cfa and source connection 9d308fd on
