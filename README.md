@@ -119,7 +119,7 @@ MGSDRV本体は16KBを超える演奏データも処理できますが、プレ�
 | makoto | ○ | ○ | ○ | ○ | ○ | ○ | ○ | △ | ○ | ○ | ○ | ○ | △ | ○ | △ |
 | misato | ○ | ○ | ○ | ○ | ○ | △ | △ | △ | △ | ○ | △ | △ | △ | ○ | △ |
 | msxaudio | ○ | — | ○ | ○ | ○ | ○ | △ | △ | — | — | — | — | — | — | — |
-| opl3 | ○ | — | ○ | ○ | ○ | ○ | ○ | △ | — | — | — | — | — | — | — |
+| opl3 | ○ | ○ | ○ | ○ | ○ | ○ | ○ | △ | — | — | — | — | — | — | — |
 
 各プロファイルでは、入力VGMから抽出した演奏情報を、対応するサウンドカートリッジの音源へ割り当てます。
 複数の音源が混在する場合は、音源ごとの優先順位に従ってチャンネルを割り当てます。音源の仕様やチャンネル数の制約により、一部の演奏情報を再現できない場合があります。
@@ -279,7 +279,7 @@ Base profiles generated for each source type (Yes: generated, Approximate: gener
 | makoto | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Approximate | Yes | Yes | Yes | Yes | Approximate | Yes | Approximate |
 | misato | Yes | Yes | Yes | Yes | Yes | Approximate | Approximate | Approximate | Approximate | Yes | Approximate | Approximate | Approximate | Yes | Approximate |
 | msxaudio | Yes | No | Yes | Yes | Yes | Yes | Approximate | Approximate | No | No | No | No | No | No | No |
-| opl3 | Yes | No | Yes | Yes | Yes | Yes | Yes | Approximate | No | No | No | No | No | No | No |
+| opl3 | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Approximate | No | No | No | No | No | No | No |
 
 Each profile maps the musical information extracted from the input VGM to the sound chips available in the corresponding MSX sound cartridge configuration.
 When multiple sound sources are present, channels are allocated according to source priorities. Some performance details may not be reproduced due to hardware limitations or the number of available channels.
