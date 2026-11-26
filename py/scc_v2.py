@@ -1,4 +1,4 @@
-"""Project SCC waveform voices to FM by parametric imitation.
+"""Project SCC waveform voices to FM by fitting parameters (SCCv2).
 
 The established SCC-to-FM routes copy the waveform's spectrum with
 additive carriers or a fixed 4-op fit family.  This opt-in route
@@ -24,10 +24,12 @@ Fitting renders use the designated cores: Nuked for OPL3, the
 IKAOPM RTL simulator for OPM, libvgm/ymfm for OPNA (the final
 judgement is the owner's listening, as with the experiment).
 Renderer locations come from the environment variables
-MSX_SCCFM_NUKED_RENDER, MSX_SCCFM_IKAOPM_SIM and MSX_SCCFM_VGM2WAV,
-falling back to this machine's development paths; a target whose
-renderer is missing makes the projection unavailable with that
-reason.  The conversion path stays standard-library only.
+MSX_SCCV2_NUKED_RENDER, MSX_SCCV2_IKAOPM_SIM and MSX_SCCV2_VGM2WAV
+(the MSX_SCCFM_* spellings are accepted as legacy aliases), falling
+back to this machine's development paths; a target whose renderer is
+missing makes the projection unavailable with that reason.
+tools/scc_v2/setup_renderers.sh installs the three renderers.
+The conversion path stays standard-library only.
 """
 import cmath
 import math
@@ -51,18 +53,21 @@ OPNA_FIT_CLOCK = 7987200  # probe clock for OPNA fits (song clock is the variant
 RR_OFF = 14  # OPL3 key-off release rewrite (the in-note RR stays the sustain decay)
 
 _RENDERER_ENV = {
-    'opl3': ('MSX_SCCFM_NUKED_RENDER', '/home/hatch/workspace/opl3_preset_explore/render_nuked'),
-    'opm': ('MSX_SCCFM_IKAOPM_SIM', '/home/hatch/workspace/IKAOPM-verilator_dev/build/obj_dir/ikaOPM_sim'),
-    'opna': ('MSX_SCCFM_VGM2WAV', '/home/hatch/workspace/libvgm_src/build/bin/vgm2wav'),
+    'opl3': ('MSX_SCCV2_NUKED_RENDER', 'MSX_SCCFM_NUKED_RENDER',
+             '/home/hatch/workspace/opl3_preset_explore/render_nuked'),
+    'opm': ('MSX_SCCV2_IKAOPM_SIM', 'MSX_SCCFM_IKAOPM_SIM',
+            '/home/hatch/workspace/IKAOPM-verilator_dev/build/obj_dir/ikaOPM_sim'),
+    'opna': ('MSX_SCCV2_VGM2WAV', 'MSX_SCCFM_VGM2WAV',
+             '/home/hatch/workspace/libvgm_src/build/bin/vgm2wav'),
 }
 
 
 def _renderer(target):
-    env, fallback = _RENDERER_ENV[target]
-    path = os.environ.get(env) or fallback
+    env, legacy_env, fallback = _RENDERER_ENV[target]
+    path = os.environ.get(env) or os.environ.get(legacy_env) or fallback
     if not Path(path).is_file():
         raise ValueError(
-            f'SCC parametric {target} renderer not available: {path} '
+            f'SCCv2 {target} renderer not available: {path} '
             f'(set {env} to the renderer executable)')
     return path
 
@@ -764,10 +769,10 @@ def _segment_notes(performance):
             voice = voices.get(curve_value(u.voice_curve, a))
             whex = dict(voice.parameters).get('waveform_hex') if voice else None
             if not whex:
-                losses['scc_parametric_waveform_missing'] += 1
+                losses['scc_v2_waveform_missing'] += 1
                 continue
             if len({v for at, v in u.voice_curve if a <= at < b}) > 1:
-                losses['scc_parametric_waveform_change_within_note'] += 1
+                losses['scc_v2_waveform_change_within_note'] += 1
             etype = 'C' if max(traj) - min(traj) <= 1 and dur_ticks >= 10 else 'W'
             notes.append(dict(lane=(u.device_id, u.channel), unit=u, a=a, b=b,
                               hz=curve_value(u.pitch_curve, a), wave=whex,
@@ -826,7 +831,7 @@ def _song_fits(performance, target, notes):
     for n in notes:
         waves.setdefault(n['wave'], []).append(n)
     result = dict(waves={}, egs={}, c_eg=_C_EG[target])
-    with tempfile.TemporaryDirectory(prefix='scc_parametric_') as td:
+    with tempfile.TemporaryDirectory(prefix='scc_v2_') as td:
         tmp = Path(td)
         patches = {}
         for whex in waves:
@@ -883,7 +888,7 @@ def _fits_plan(fits):
     egs = {}
     for whex, e in fits['egs'].items():
         egs[whex[:16]] = e
-    return dict(scc_parametric_waves=waves, scc_parametric_envelopes=egs)
+    return dict(scc_v2_waves=waves, scc_v2_envelopes=egs)
 
 
 def _note_eg(fits, note):
@@ -906,12 +911,12 @@ def _record(unit, sample, command, reason, order=0):
 _PAIR_PRIMARIES = (0, 1, 2, 9, 10, 11)
 
 
-def project_scc_opl3_parametric(performance, reserved, *, force=False):
-    """SCC lanes as parametric OPL3 4-op voices.
+def project_scc_opl3_v2(performance, reserved, *, force=False):
+    """SCC lanes as SCCv2 OPL3 4-op voices.
 
     Mirrors musical_opl3_scc.project_scc_opl3_base's contract:
     (rows, losses, placements, used_channels, plan).  There are no
-    2-op extras: the parametric voice is the whole projection.
+    2-op extras: the SCCv2 voice is the whole projection.
     """
     notes, losses = _segment_notes(performance)
     lanes = sorted({n['lane'] for n in notes})
@@ -925,7 +930,7 @@ def project_scc_opl3_parametric(performance, reserved, *, force=False):
                 used.add(primary + 3)
                 break
         else:
-            losses['scc_parametric_lanes_omitted_capacity'] += 1
+            losses['scc_v2_lanes_omitted_capacity'] += 1
     rows = []
     if not placements:
         return rows, losses, placements, used, {}
@@ -936,10 +941,10 @@ def project_scc_opl3_parametric(performance, reserved, *, force=False):
         mask |= 1 << (bank * 3 + local)
     rows.append(dict(sample=0, order=-2, command=bytes((0x5F, 0x04, mask)),
                      unit_id='', device_id='', source_indices=(),
-                     reason='OPL3 four-op pair enable (SCC parametric)'))
+                     reason='OPL3 four-op pair enable (SCCv2)'))
     rows.append(dict(sample=0, order=-2, command=bytes((0x5E, 0x01, 0x20)),
                      unit_id='', device_id='', source_indices=(),
-                     reason='OPL3 waveform select enable (SCC parametric)'))
+                     reason='OPL3 waveform select enable (SCCv2)'))
     by_lane = {}
     for n in notes:
         by_lane.setdefault(n['lane'], []).append(n)
@@ -957,7 +962,7 @@ def project_scc_opl3_parametric(performance, reserved, *, force=False):
                 continue
             hz = n['hz']
             if not hz or not math.isfinite(hz) or hz <= 0:
-                losses['scc_parametric_unknown_pitch_muted'] += 1
+                losses['scc_v2_unknown_pitch_muted'] += 1
                 continue
             wave = fits['waves'][n['wave']]
             patch = wave['patch']
@@ -976,38 +981,38 @@ def project_scc_opl3_parametric(performance, reserved, *, force=False):
                 if name in ('B', 'D'):
                     tl = max(0, min(63, tl + wave['trim'] + att))
                 emit(n['a'], ch, 0x20 + off, (eg['s'] << 5) | mult,
-                     'SCC parametric operator flags', -0.5)
+                     'SCCv2 operator flags', -0.5)
                 emit(n['a'], ch, 0x40 + off, tl,
-                     'SCC parametric operator level', -0.5)
+                     'SCCv2 operator level', -0.5)
                 emit(n['a'], ch, 0x60 + off, (eg['ar'] << 4) | eg['dr'],
-                     'SCC parametric operator attack/decay', -0.5)
+                     'SCCv2 operator attack/decay', -0.5)
                 emit(n['a'], ch, 0x80 + off, (eg['sl'] << 4) | eg['rr'],
-                     'SCC parametric operator sustain/release', -0.5)
+                     'SCCv2 operator sustain/release', -0.5)
                 emit(n['a'], ch, 0xE0 + off, ws,
-                     'SCC parametric operator waveform', -0.5)
+                     'SCCv2 operator waveform', -0.5)
             emit(n['a'], primary, 0xC0 + primary % 9, 0x30,
-                 'SCC parametric connection (primary)', -0.5)
+                 'SCCv2 connection (primary)', -0.5)
             emit(n['a'], primary + 3, 0xC0 + (primary + 3) % 9, 0x31,
-                 'SCC parametric connection (secondary)', -0.5)
+                 'SCCv2 connection (secondary)', -0.5)
             emit(n['a'], primary, 0xA0 + primary % 9, fnum & 255,
-                 'SCC parametric pitch low')
+                 'SCCv2 pitch low')
             emit(n['a'], primary, 0xB0 + primary % 9,
-                 0x20 | (block << 2) | (fnum >> 8), 'SCC parametric pitch and gate')
+                 0x20 | (block << 2) | (fnum >> 8), 'SCCv2 pitch and gate')
             for slot in range(4):
                 ch, oslot = owners[slot]
                 off = _OPL3_OFFSETS[ch % 9] + 3 * oslot
                 emit(end, ch, 0x80 + off, (eg['sl'] << 4) | RR_OFF,
-                     'SCC parametric release rate', -1)
+                     'SCCv2 release rate', -1)
             emit(end, primary, 0xB0 + primary % 9, (block << 2) | (fnum >> 8),
-                 'SCC parametric gate end', -1)
+                 'SCCv2 gate end', -1)
     plan = _fits_plan(fits)
-    plan['scc_parametric_allocation'] = {str(k): v for k, v in placements.items()}
+    plan['scc_v2_allocation'] = {str(k): v for k, v in placements.items()}
     return rows, losses, placements, used, plan
 
 
-def project_scc_fm_parametric(performance, target_chip, clock, reserved, *,
+def project_scc_fm_v2(performance, target_chip, clock, reserved, *,
                               force=False):
-    """SCC lanes as parametric OPM / OPNA 4-op voices (algorithm 4).
+    """SCC lanes as SCCv2 OPM / OPNA 4-op voices (algorithm 4).
 
     Returns (rows, losses, allocation, plan) with allocation in
     musical_wave_target.project_waves' shape.
@@ -1021,7 +1026,7 @@ def project_scc_fm_parametric(performance, target_chip, clock, reserved, *,
         if free:
             allocation[lane] = free.pop(0)
         else:
-            losses['scc_parametric_lanes_omitted_capacity'] += 1
+            losses['scc_v2_lanes_omitted_capacity'] += 1
     rows = []
     if not allocation:
         return rows, losses, allocation, {}
@@ -1042,7 +1047,7 @@ def project_scc_fm_parametric(performance, target_chip, clock, reserved, *,
                 continue
             hz = n['hz']
             if not hz or not math.isfinite(hz) or hz <= 0:
-                losses['scc_parametric_unknown_pitch_muted'] += 1
+                losses['scc_v2_unknown_pitch_muted'] += 1
                 continue
             wave = fits['waves'][n['wave']]
             patch = wave['patch']
@@ -1055,24 +1060,24 @@ def project_scc_fm_parametric(performance, target_chip, clock, reserved, *,
                     rows.append(_wave_record(unit, at, bytes((0x54, reg, val & 255)),
                                              reason, order))
                 emit(n['a'], 0x20 + t, 0xC0 | (fb << 3) | 4,
-                     'SCC parametric connection', -0.5)
+                     'SCCv2 connection', -0.5)
                 for bi, bank in enumerate(_FM_BANKS):
                     mul, tl = patch['ops'][bank]
                     if bank in _FM_CARRIERS:
                         tl = max(0, min(127, tl + wave['trim'] + att))
                     off = bi * 8 + t
-                    emit(n['a'], 0x40 + off, mul, 'SCC parametric operator multiple', -0.5)
-                    emit(n['a'], 0x60 + off, tl, 'SCC parametric operator level', -0.5)
-                    emit(n['a'], 0x80 + off, 31, 'SCC parametric operator attack', -0.5)
-                    emit(n['a'], 0xA0 + off, eg['d1r'], 'SCC parametric operator first decay', -0.5)
-                    emit(n['a'], 0xC0 + off, eg['d2r'], 'SCC parametric operator second decay', -0.5)
+                    emit(n['a'], 0x40 + off, mul, 'SCCv2 operator multiple', -0.5)
+                    emit(n['a'], 0x60 + off, tl, 'SCCv2 operator level', -0.5)
+                    emit(n['a'], 0x80 + off, 31, 'SCCv2 operator attack', -0.5)
+                    emit(n['a'], 0xA0 + off, eg['d1r'], 'SCCv2 operator first decay', -0.5)
+                    emit(n['a'], 0xC0 + off, eg['d2r'], 'SCCv2 operator second decay', -0.5)
                     emit(n['a'], 0xE0 + off, (eg['d1l'] << 4) | eg['rr'],
-                         'SCC parametric operator decay level/release', -0.5)
+                         'SCCv2 operator decay level/release', -0.5)
                 kc, kf, _ = opm_pitch(hz, clock, clamp=True)
-                emit(n['a'], 0x28 + t, kc, 'SCC parametric pitch')
-                emit(n['a'], 0x30 + t, kf, 'SCC parametric pitch fraction')
-                emit(n['a'], 0x08, 0x78 | t, 'SCC parametric gate start')
-                emit(end, 0x08, t, 'SCC parametric gate end', -1)
+                emit(n['a'], 0x28 + t, kc, 'SCCv2 pitch')
+                emit(n['a'], 0x30 + t, kf, 'SCCv2 pitch fraction')
+                emit(n['a'], 0x08, 0x78 | t, 'SCCv2 gate start')
+                emit(end, 0x08, t, 'SCCv2 gate end', -1)
             else:
                 port, local = divmod(t, 3)
                 opcode = 0x56 + port
@@ -1081,28 +1086,28 @@ def project_scc_fm_parametric(performance, target_chip, clock, reserved, *,
                     rows.append(_wave_record(unit, at, bytes((opcode, reg, val & 255)),
                                              reason, order))
                 emit(n['a'], 0xB0 + local, (fb << 3) | 4,
-                     'SCC parametric connection', -0.5)
-                emit(n['a'], 0xB4 + local, 0xC0, 'SCC parametric stereo', -0.5)
+                     'SCCv2 connection', -0.5)
+                emit(n['a'], 0xB4 + local, 0xC0, 'SCCv2 stereo', -0.5)
                 for bi, bank in enumerate(_FM_BANKS):
                     mul, tl = patch['ops'][bank]
                     if bank in _FM_CARRIERS:
                         tl = max(0, min(127, tl + wave['trim'] + att))
                     off = bi * 4 + local
-                    emit(n['a'], 0x30 + off, mul, 'SCC parametric operator multiple', -0.5)
-                    emit(n['a'], 0x40 + off, tl, 'SCC parametric operator level', -0.5)
-                    emit(n['a'], 0x50 + off, 31, 'SCC parametric operator attack', -0.5)
-                    emit(n['a'], 0x60 + off, eg['d1r'], 'SCC parametric operator first decay', -0.5)
-                    emit(n['a'], 0x70 + off, eg['d2r'], 'SCC parametric operator second decay', -0.5)
+                    emit(n['a'], 0x30 + off, mul, 'SCCv2 operator multiple', -0.5)
+                    emit(n['a'], 0x40 + off, tl, 'SCCv2 operator level', -0.5)
+                    emit(n['a'], 0x50 + off, 31, 'SCCv2 operator attack', -0.5)
+                    emit(n['a'], 0x60 + off, eg['d1r'], 'SCCv2 operator first decay', -0.5)
+                    emit(n['a'], 0x70 + off, eg['d2r'], 'SCCv2 operator second decay', -0.5)
                     emit(n['a'], 0x80 + off, (eg['d1l'] << 4) | eg['rr'],
-                         'SCC parametric operator decay level/release', -0.5)
+                         'SCCv2 operator decay level/release', -0.5)
                 block, fnum, *_ = _opna_pitch(hz, clock)
                 emit(n['a'], 0xA4 + local, (block << 3) | (fnum >> 8),
-                     'SCC parametric pitch high atomic')
+                     'SCCv2 pitch high atomic')
                 emit(n['a'], 0xA0 + local, fnum & 255,
-                     'SCC parametric pitch low commit')
+                     'SCCv2 pitch low commit')
                 chbits = (t % 3) | ((t // 3) << 2)
-                emit(n['a'], 0x28, 0xF0 | chbits, 'SCC parametric gate start')
-                emit(end, 0x28, chbits, 'SCC parametric gate end', -1)
+                emit(n['a'], 0x28, 0xF0 | chbits, 'SCCv2 gate start')
+                emit(end, 0x28, chbits, 'SCCv2 gate end', -1)
     plan = _fits_plan(fits)
-    plan['scc_parametric_allocation'] = {str(k): v for k, v in allocation.items()}
+    plan['scc_v2_allocation'] = {str(k): v for k, v in allocation.items()}
     return rows, losses, allocation, plan

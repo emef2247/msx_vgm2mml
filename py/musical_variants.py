@@ -183,7 +183,7 @@ def _split_pcm_assets(performance, lane_count):
 
 def _project_fm_layer(performance, chip, clock, *, force, include_psg=False,
                       soundcore_levels=False, melody_tl_offset=0,
-                      scc_parametric=False):
+                      scc_v2=False):
     from musical_fm_target import project_fm
     fm, losses, allocation = project_fm(performance, chip, clock, force=force)
     from opll_fm_target import project_opll_fm
@@ -196,20 +196,20 @@ def _project_fm_layer(performance, chip, clock, *, force, include_psg=False,
     losses.update(opll_losses)
     plan_extra = {}
     wave_chips = None
-    if scc_parametric:
+    if scc_v2:
         by_id = {d.device_id: d.chip for d in performance.devices}
         if any(by_id[u.device_id] == 'scc' for u in performance.units):
-            # The parametric route takes the SCC lanes; the wave
+            # The SCCv2 route takes the SCC lanes; the wave
             # projection keeps the remaining waveform sources.
-            from scc_parametric import project_scc_fm_parametric
-            p_rows, p_losses, p_allocation, p_plan = project_scc_fm_parametric(
+            from scc_v2 import project_scc_fm_v2
+            p_rows, p_losses, p_allocation, p_plan = project_scc_fm_v2(
                 performance, chip, clock, reserved, force=force)
-            if p_losses.get('scc_parametric_lanes_omitted_capacity') and not force:
+            if p_losses.get('scc_v2_lanes_omitted_capacity') and not force:
                 raise ValueError('SCC lanes exceed cartridge FM capacity (use --force for explicit omission)')
             rows += p_rows
             losses.update(p_losses)
             reserved |= set(p_allocation.values())
-            plan_extra['scc_parametric'] = p_plan
+            plan_extra['scc_v2'] = p_plan
             base_chips = ('scc', 'huc6280', 'nesapu', 'psg') if include_psg else ('scc', 'huc6280', 'nesapu')
             wave_chips = tuple(c for c in base_chips if c != 'scc')
     wave, wave_losses, wave_allocation = project_waves(performance, chip, clock,
@@ -309,7 +309,7 @@ def _project_msxaudio(performance, *, force=False, dcsg_gain=.25,
 
 
 def _project_opl3(performance, *, force=False, dcsg_gain=.25,
-                  pcm_auxiliary=None, scc_parametric=False):
+                  pcm_auxiliary=None, scc_v2=False):
     """OPL3 profile: the YMF262 is the primary target.
 
     OPLL voices project through the commercially observed
@@ -343,19 +343,19 @@ def _project_opl3(performance, *, force=False, dcsg_gain=.25,
         # SCC lanes take 4-op pairs as their base voice, with 2-op
         # extra carriers for concentrated fit residuals once the
         # waveform lanes below have taken their channels.  The
-        # parametric route replaces the base voice wholesale and
+        # SCCv2 route replaces the base voice wholesale and
         # has no extras stage.
-        if scc_parametric:
-            from scc_parametric import project_scc_opl3_parametric as scc_base
+        if scc_v2:
+            from scc_v2 import project_scc_opl3_v2 as scc_base
         else:
             from musical_opl3_scc import project_scc_opl3_base as scc_base
         scc_rows,scc_losses,scc_placements,scc_used,scc_plan=scc_base(
             performance,scc_used,force=force)
         if (scc_losses.get('scc_opl3_lanes_omitted_capacity') or
-                scc_losses.get('scc_parametric_lanes_omitted_capacity')) and not force:
+                scc_losses.get('scc_v2_lanes_omitted_capacity')) and not force:
             raise ValueError('SCC lanes exceed OPL3 4-op pair capacity (use --force for explicit omission)')
         rows.extend(scc_rows);losses.update(scc_losses);plan.update(scc_plan)
-        if scc_parametric:scc_placements={}
+        if scc_v2:scc_placements={}
     wave_chips={'nesapu','huc6280'}&present
     if wave_chips:
         # Waveform sources (NES APU / FDS, HuC6280) project through
@@ -431,7 +431,7 @@ def _sounding_chips(performance):
 
 
 def _project_opl3_layer(performance, *, force=False, include_psg=False,
-                        scc_parametric=False):
+                        scc_v2=False):
     """The OPL3 FM projection as one layer of the layered stack.
 
     Mirrors the FM and waveform parts of the opl3 base profile
@@ -451,17 +451,17 @@ def _project_opl3_layer(performance, *, force=False, include_psg=False,
     rows.extend(fm_rows);losses.update(fm_losses)
     scc_used=set(allocation.values());scc_placements={}
     if 'scc' in present:
-        if scc_parametric:
-            from scc_parametric import project_scc_opl3_parametric as scc_base
+        if scc_v2:
+            from scc_v2 import project_scc_opl3_v2 as scc_base
         else:
             from musical_opl3_scc import project_scc_opl3_base as scc_base
         scc_rows,scc_losses,scc_placements,scc_used,scc_plan=scc_base(
             performance,scc_used,force=force)
         if (scc_losses.get('scc_opl3_lanes_omitted_capacity') or
-                scc_losses.get('scc_parametric_lanes_omitted_capacity')) and not force:
+                scc_losses.get('scc_v2_lanes_omitted_capacity')) and not force:
             raise ValueError('SCC lanes exceed OPL3 4-op pair capacity (use --force for explicit omission)')
         rows.extend(scc_rows);losses.update(scc_losses);plan_extra.update(scc_plan)
-        if scc_parametric:scc_placements={}
+        if scc_v2:scc_placements={}
     wave_allocation={}
     wave_chips={'nesapu','huc6280'}&present
     if include_psg and 'psg' in present:wave_chips.add('psg')
@@ -532,7 +532,7 @@ def _project_y8950_layer(performance, *, force=False, include_psg=False):
 
 
 def project_variant(performance, profile, *, force=False, dcsg_gain=.25, opna_law=False,
-                    soundcore_levels=False, volume_offsets=None, scc_parametric=False):
+                    soundcore_levels=False, volume_offsets=None, scc_v2=False):
     offsets = _volume_offsets(volume_offsets)
     from musical_pcm_target import project_pcm
     if profile not in PROFILES:raise ValueError('Unknown cartridge profile')
@@ -557,7 +557,7 @@ def project_variant(performance, profile, *, force=False, dcsg_gain=.25, opna_la
             dual_pcm=profile=='msxaudio_msxaudio')
     if profile=='opl3':
         return _project_opl3(performance,force=force,dcsg_gain=dcsg_gain,
-            pcm_auxiliary=opl3_pcm_auxiliary,scc_parametric=scc_parametric)
+            pcm_auxiliary=opl3_pcm_auxiliary,scc_v2=scc_v2)
     chip='opna' if profile in ('makoto','makoto_msxaudio','makoto_msxaudio_msxaudio','misato','misato_msxaudio') else 'opm'
     clock=8000000 if chip=='opna' else 3579545
     # Misato is the Makoto composition on the OPN3 cartridge, which
@@ -619,7 +619,7 @@ def project_variant(performance, profile, *, force=False, dcsg_gain=.25, opna_la
         fm,fm_losses,layer_plan=_project_fm_layer(fm_performance,target_chip,target_clock,force=force,
             include_psg=real_psg,soundcore_levels=soundcore_levels,
             melody_tl_offset=offsets[target_chip+'_melody'],
-            scc_parametric=scc_parametric)
+            scc_v2=scc_v2)
         rows.extend(fm);losses.update(fm_losses)
         fm_layers[target_chip]=layer_plan
     if profile=='layered':
@@ -636,7 +636,7 @@ def project_variant(performance, profile, *, force=False, dcsg_gain=.25, opna_la
             try:
                 layer_rows,layer_losses,layer_plan=layer_fn(fm_performance,
                     force=force,include_psg=real_psg,
-                    **({'scc_parametric':scc_parametric} if layer_name=='opl3' else {}))
+                    **({'scc_v2':scc_v2} if layer_name=='opl3' else {}))
             except ValueError as error:
                 fm_layers[layer_name]=dict(clock_hz=layer_clock,
                     unavailable=str(error))
@@ -780,7 +780,7 @@ def project_variant(performance, profile, *, force=False, dcsg_gain=.25, opna_la
 
 
 def export_variants(performance, outdir, stem, *, force=False, dcsg_gain=.25, opna_law=False,
-                    soundcore_levels=False, volume_offsets=None, scc_parametric=False):
+                    soundcore_levels=False, volume_offsets=None, scc_v2=False):
     root=Path(outdir);root.mkdir(parents=True,exist_ok=True);results={}
     for profile in PROFILES:
         folder=root/variant_folder(profile);folder.mkdir(parents=True,exist_ok=True)
@@ -798,7 +798,7 @@ def export_variants(performance, outdir, stem, *, force=False, dcsg_gain=.25, op
                 dcsg_gain=dcsg_gain,opna_law=opna_law,
                 soundcore_levels=soundcore_levels,
                 volume_offsets=volume_offsets,
-                scc_parametric=scc_parametric)
+                scc_v2=scc_v2)
             rows=_write(performance,rows,prefix,path)
             with (folder/(stem+'.writes.csv')).open('w',newline='',encoding='utf-8') as stream:
                 fields=['write_id','sample','order','device_id','unit_id','source_indices','reason','command_hex','target_address','emitted']

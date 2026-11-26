@@ -92,15 +92,18 @@ def build_parser():
                              'and variant VGMs (default 0.25, the level settled by '
                              'real-hardware listening 2026-11-08; 1.0 = no shift, '
                              'e.g. 0.036 matches the x68k PCM balance)')
-    parser.add_argument('--scc-fm-parametric', action='store_true',
-                        help='Project SCC waveform voices in variant VGMs by the '
-                             'parametric FM imitation route (per-waveform spectral '
-                             'patch and software-envelope fits against renderer '
-                             'cores) instead of the additive/fitted routes. '
-                             'Requires the Nuked OPL3 renderer, the IKAOPM '
-                             'simulator and libvgm vgm2wav (locations: '
-                             'MSX_SCCFM_NUKED_RENDER / MSX_SCCFM_IKAOPM_SIM / '
-                             'MSX_SCCFM_VGM2WAV)')
+    parser.add_argument('--scc-v2', action='store_true',
+                        help='SCCv2: project SCC waveform voices in variant VGMs '
+                             'by fitting FM parameters to each waveform and its '
+                             'software envelope (per-waveform spectral patch and '
+                             'envelope fits against renderer cores) instead of '
+                             'the additive route. Requires the Nuked OPL3 '
+                             'renderer, the IKAOPM simulator and libvgm vgm2wav '
+                             '(locations: MSX_SCCV2_NUKED_RENDER / '
+                             'MSX_SCCV2_IKAOPM_SIM / MSX_SCCV2_VGM2WAV; '
+                             'tools/scc_v2/setup_renderers.sh installs them)')
+    parser.add_argument('--scc-fm-parametric', action='store_true', dest='scc_v2',
+                        help=argparse.SUPPRESS)
     parser.add_argument('--opna-law', action='store_true',
                         help='Apply the measured OPN2>OPNA conversion law to the '
                              'OPNA FM lane of OPN2 target and variant VGMs '
@@ -220,7 +223,7 @@ def _update_song_variants(path, relative, package, output, args):
         performance = build_native_performance(path, stage_root / 'native', stem)
         summaries = export_variants(performance, stage_root, stem, force=args.force,
                                    dcsg_gain=args.dcsg_gain, opna_law=args.opna_law,
-                                   scc_parametric=args.scc_fm_parametric,
+                                   scc_v2=args.scc_v2,
                                    soundcore_levels=args.soundcore_levels,
                                    volume_offsets=dict(
                                        opm_melody=args.v_offset_opm_melody,
