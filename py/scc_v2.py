@@ -30,6 +30,13 @@ back to this machine's development paths; a target whose renderer is
 missing makes the projection unavailable with that reason.
 tools/scc_v2/setup_renderers.sh installs the three renderers.
 The conversion path stays standard-library only.
+
+The fitting machinery (waveform analysis, patch and envelope
+fits, emission) is shared with the HuC6280 route in
+huc6280_v2.py: segmentation, fits and the projectors are
+parameterized by the source's waveform/volume extraction and its
+label, and the SCC entry points below keep their established
+behavior.
 """
 import cmath
 import math
@@ -728,12 +735,31 @@ _C_EG = {
 
 # ---- note segmentation (the experiment's rules, on musical-layer units) ----
 
-def _segment_notes(performance):
+def _scc_wave_hex(voice):
+    return dict(voice.parameters).get('waveform_hex') if voice else None
+
+
+def _segment_notes(performance, chip='scc', wave_of=None, volume_of=None,
+                   prefix='scc_v2', unit_filter=None):
+    """Split one source chip's waveform units into fitted notes.
+
+    The note shape is shared by the SCC and HuC6280 routes: the
+    source supplies its waveform identity (wave_of), the scalar
+    volume ladder its trajectory is read on (volume_of) and which
+    units take part (unit_filter).  Trajectories are read on the
+    0..15 ladder either way.
+    """
+    if wave_of is None:
+        wave_of = _scc_wave_hex
+    if volume_of is None:
+        volume_of = lambda v: v
+    if unit_filter is None:
+        unit_filter = lambda u: u.section != 'noise' and u.role != 'unpitched'
     devices = {d.device_id: d for d in performance.devices}
     voices = {v.voice_id: v for v in performance.voices}
     units = [u for u in performance.units
-             if devices[u.device_id].chip == 'scc' and u.pitch_curve
-             and u.section != 'noise' and u.role != 'unpitched']
+             if devices[u.device_id].chip == chip and u.pitch_curve
+             and unit_filter(u)]
     units.sort(key=lambda u: (u.start_sample, u.device_id, u.channel))
     losses = Counter()
     notes = []
@@ -751,7 +777,7 @@ def _segment_notes(performance):
         for t, _hz in u.pitch_curve:
             if u.start_sample < t < u.end_sample:
                 bounds.add(t)
-        vc = list(u.volume_curve)
+        vc = [(t, volume_of(v)) for t, v in u.volume_curve]
         for i in range(1, len(vc)):
             t, v = vc[i]
             if v - vc[i - 1][1] >= 3 and u.start_sample < t < u.end_sample:
@@ -767,12 +793,12 @@ def _segment_notes(performance):
             if peak is None or peak <= 1:
                 continue
             voice = voices.get(curve_value(u.voice_curve, a))
-            whex = dict(voice.parameters).get('waveform_hex') if voice else None
+            whex = wave_of(voice)
             if not whex:
-                losses['scc_v2_waveform_missing'] += 1
+                losses[f'{prefix}_waveform_missing'] += 1
                 continue
             if len({v for at, v in u.voice_curve if a <= at < b}) > 1:
-                losses['scc_v2_waveform_change_within_note'] += 1
+                losses[f'{prefix}_waveform_change_within_note'] += 1
             etype = 'C' if max(traj) - min(traj) <= 1 and dur_ticks >= 10 else 'W'
             notes.append(dict(lane=(u.device_id, u.channel), unit=u, a=a, b=b,
                               hz=curve_value(u.pitch_curve, a), wave=whex,
@@ -822,9 +848,9 @@ def _representative(cands):
 _fit_cache = {}
 
 
-def _song_fits(performance, target, notes):
+def _song_fits(performance, target, notes, cache_tag='scc'):
     """Fit patches and envelopes for one song and target (cached per song)."""
-    key = (target, performance.source_sha256)
+    key = (target, performance.source_sha256, cache_tag)
     if key in _fit_cache:
         return _fit_cache[key]
     waves = {}
@@ -875,7 +901,7 @@ def _song_fits(performance, target, notes):
     return result
 
 
-def _fits_plan(fits):
+def _fits_plan(fits, prefix='scc_v2'):
     waves = {}
     for whex, w in fits['waves'].items():
         patch = w['patch']
@@ -888,7 +914,7 @@ def _fits_plan(fits):
     egs = {}
     for whex, e in fits['egs'].items():
         egs[whex[:16]] = e
-    return dict(scc_v2_waves=waves, scc_v2_envelopes=egs)
+    return {f'{prefix}_waves': waves, f'{prefix}_envelopes': egs}
 
 
 def _note_eg(fits, note):
@@ -919,6 +945,12 @@ def project_scc_opl3_v2(performance, reserved, *, force=False):
     2-op extras: the SCCv2 voice is the whole projection.
     """
     notes, losses = _segment_notes(performance)
+    return _project_opl3_v2(performance, reserved, notes, losses,
+                            label='SCCv2', prefix='scc_v2', force=force)
+
+
+def _project_opl3_v2(performance, reserved, notes, losses, *, label,
+                     prefix, force=False):
     lanes = sorted({n['lane'] for n in notes})
     used = set(reserved)
     placements = {}
@@ -930,21 +962,21 @@ def project_scc_opl3_v2(performance, reserved, *, force=False):
                 used.add(primary + 3)
                 break
         else:
-            losses['scc_v2_lanes_omitted_capacity'] += 1
+            losses[f'{prefix}_lanes_omitted_capacity'] += 1
     rows = []
     if not placements:
         return rows, losses, placements, used, {}
-    fits = _song_fits(performance, 'opl3', notes)
+    fits = _song_fits(performance, 'opl3', notes, prefix)
     mask = 0
     for primary in placements.values():
         bank, local = divmod(primary, 9)
         mask |= 1 << (bank * 3 + local)
     rows.append(dict(sample=0, order=-2, command=bytes((0x5F, 0x04, mask)),
                      unit_id='', device_id='', source_indices=(),
-                     reason='OPL3 four-op pair enable (SCCv2)'))
+                     reason=f'OPL3 four-op pair enable ({label})'))
     rows.append(dict(sample=0, order=-2, command=bytes((0x5E, 0x01, 0x20)),
                      unit_id='', device_id='', source_indices=(),
-                     reason='OPL3 waveform select enable (SCCv2)'))
+                     reason=f'OPL3 waveform select enable ({label})'))
     by_lane = {}
     for n in notes:
         by_lane.setdefault(n['lane'], []).append(n)
@@ -962,7 +994,7 @@ def project_scc_opl3_v2(performance, reserved, *, force=False):
                 continue
             hz = n['hz']
             if not hz or not math.isfinite(hz) or hz <= 0:
-                losses['scc_v2_unknown_pitch_muted'] += 1
+                losses[f'{prefix}_unknown_pitch_muted'] += 1
                 continue
             wave = fits['waves'][n['wave']]
             patch = wave['patch']
@@ -981,32 +1013,32 @@ def project_scc_opl3_v2(performance, reserved, *, force=False):
                 if name in ('B', 'D'):
                     tl = max(0, min(63, tl + wave['trim'] + att))
                 emit(n['a'], ch, 0x20 + off, (eg['s'] << 5) | mult,
-                     'SCCv2 operator flags', -0.5)
+                     f'{label} operator flags', -0.5)
                 emit(n['a'], ch, 0x40 + off, tl,
-                     'SCCv2 operator level', -0.5)
+                     f'{label} operator level', -0.5)
                 emit(n['a'], ch, 0x60 + off, (eg['ar'] << 4) | eg['dr'],
-                     'SCCv2 operator attack/decay', -0.5)
+                     f'{label} operator attack/decay', -0.5)
                 emit(n['a'], ch, 0x80 + off, (eg['sl'] << 4) | eg['rr'],
-                     'SCCv2 operator sustain/release', -0.5)
+                     f'{label} operator sustain/release', -0.5)
                 emit(n['a'], ch, 0xE0 + off, ws,
-                     'SCCv2 operator waveform', -0.5)
+                     f'{label} operator waveform', -0.5)
             emit(n['a'], primary, 0xC0 + primary % 9, 0x30,
-                 'SCCv2 connection (primary)', -0.5)
+                 f'{label} connection (primary)', -0.5)
             emit(n['a'], primary + 3, 0xC0 + (primary + 3) % 9, 0x31,
-                 'SCCv2 connection (secondary)', -0.5)
+                 f'{label} connection (secondary)', -0.5)
             emit(n['a'], primary, 0xA0 + primary % 9, fnum & 255,
-                 'SCCv2 pitch low')
+                 f'{label} pitch low')
             emit(n['a'], primary, 0xB0 + primary % 9,
-                 0x20 | (block << 2) | (fnum >> 8), 'SCCv2 pitch and gate')
+                 0x20 | (block << 2) | (fnum >> 8), f'{label} pitch and gate')
             for slot in range(4):
                 ch, oslot = owners[slot]
                 off = _OPL3_OFFSETS[ch % 9] + 3 * oslot
                 emit(end, ch, 0x80 + off, (eg['sl'] << 4) | RR_OFF,
-                     'SCCv2 release rate', -1)
+                     f'{label} release rate', -1)
             emit(end, primary, 0xB0 + primary % 9, (block << 2) | (fnum >> 8),
-                 'SCCv2 gate end', -1)
-    plan = _fits_plan(fits)
-    plan['scc_v2_allocation'] = {str(k): v for k, v in placements.items()}
+                 f'{label} gate end', -1)
+    plan = _fits_plan(fits, prefix)
+    plan[f'{prefix}_allocation'] = {str(k): v for k, v in placements.items()}
     return rows, losses, placements, used, plan
 
 
@@ -1018,6 +1050,13 @@ def project_scc_fm_v2(performance, target_chip, clock, reserved, *,
     musical_wave_target.project_waves' shape.
     """
     notes, losses = _segment_notes(performance)
+    return _project_fm_v2(performance, target_chip, clock, reserved,
+                          notes, losses, label='SCCv2', prefix='scc_v2',
+                          force=force)
+
+
+def _project_fm_v2(performance, target_chip, clock, reserved, notes,
+                   losses, *, label, prefix, force=False):
     lanes = sorted({n['lane'] for n in notes})
     capacity = 8 if target_chip == 'opm' else 6
     free = [i for i in range(capacity) if i not in set(reserved)]
@@ -1026,11 +1065,11 @@ def project_scc_fm_v2(performance, target_chip, clock, reserved, *,
         if free:
             allocation[lane] = free.pop(0)
         else:
-            losses['scc_v2_lanes_omitted_capacity'] += 1
+            losses[f'{prefix}_lanes_omitted_capacity'] += 1
     rows = []
     if not allocation:
         return rows, losses, allocation, {}
-    fits = _song_fits(performance, target_chip, notes)
+    fits = _song_fits(performance, target_chip, notes, prefix)
     by_lane = {}
     for n in notes:
         by_lane.setdefault(n['lane'], []).append(n)
@@ -1047,7 +1086,7 @@ def project_scc_fm_v2(performance, target_chip, clock, reserved, *,
                 continue
             hz = n['hz']
             if not hz or not math.isfinite(hz) or hz <= 0:
-                losses['scc_v2_unknown_pitch_muted'] += 1
+                losses[f'{prefix}_unknown_pitch_muted'] += 1
                 continue
             wave = fits['waves'][n['wave']]
             patch = wave['patch']
@@ -1060,24 +1099,24 @@ def project_scc_fm_v2(performance, target_chip, clock, reserved, *,
                     rows.append(_wave_record(unit, at, bytes((0x54, reg, val & 255)),
                                              reason, order))
                 emit(n['a'], 0x20 + t, 0xC0 | (fb << 3) | 4,
-                     'SCCv2 connection', -0.5)
+                     f'{label} connection', -0.5)
                 for bi, bank in enumerate(_FM_BANKS):
                     mul, tl = patch['ops'][bank]
                     if bank in _FM_CARRIERS:
                         tl = max(0, min(127, tl + wave['trim'] + att))
                     off = bi * 8 + t
-                    emit(n['a'], 0x40 + off, mul, 'SCCv2 operator multiple', -0.5)
-                    emit(n['a'], 0x60 + off, tl, 'SCCv2 operator level', -0.5)
-                    emit(n['a'], 0x80 + off, 31, 'SCCv2 operator attack', -0.5)
-                    emit(n['a'], 0xA0 + off, eg['d1r'], 'SCCv2 operator first decay', -0.5)
-                    emit(n['a'], 0xC0 + off, eg['d2r'], 'SCCv2 operator second decay', -0.5)
+                    emit(n['a'], 0x40 + off, mul, f'{label} operator multiple', -0.5)
+                    emit(n['a'], 0x60 + off, tl, f'{label} operator level', -0.5)
+                    emit(n['a'], 0x80 + off, 31, f'{label} operator attack', -0.5)
+                    emit(n['a'], 0xA0 + off, eg['d1r'], f'{label} operator first decay', -0.5)
+                    emit(n['a'], 0xC0 + off, eg['d2r'], f'{label} operator second decay', -0.5)
                     emit(n['a'], 0xE0 + off, (eg['d1l'] << 4) | eg['rr'],
-                         'SCCv2 operator decay level/release', -0.5)
+                         f'{label} operator decay level/release', -0.5)
                 kc, kf, _ = opm_pitch(hz, clock, clamp=True)
-                emit(n['a'], 0x28 + t, kc, 'SCCv2 pitch')
-                emit(n['a'], 0x30 + t, kf, 'SCCv2 pitch fraction')
-                emit(n['a'], 0x08, 0x78 | t, 'SCCv2 gate start')
-                emit(end, 0x08, t, 'SCCv2 gate end', -1)
+                emit(n['a'], 0x28 + t, kc, f'{label} pitch')
+                emit(n['a'], 0x30 + t, kf, f'{label} pitch fraction')
+                emit(n['a'], 0x08, 0x78 | t, f'{label} gate start')
+                emit(end, 0x08, t, f'{label} gate end', -1)
             else:
                 port, local = divmod(t, 3)
                 opcode = 0x56 + port
@@ -1086,28 +1125,28 @@ def project_scc_fm_v2(performance, target_chip, clock, reserved, *,
                     rows.append(_wave_record(unit, at, bytes((opcode, reg, val & 255)),
                                              reason, order))
                 emit(n['a'], 0xB0 + local, (fb << 3) | 4,
-                     'SCCv2 connection', -0.5)
-                emit(n['a'], 0xB4 + local, 0xC0, 'SCCv2 stereo', -0.5)
+                     f'{label} connection', -0.5)
+                emit(n['a'], 0xB4 + local, 0xC0, f'{label} stereo', -0.5)
                 for bi, bank in enumerate(_FM_BANKS):
                     mul, tl = patch['ops'][bank]
                     if bank in _FM_CARRIERS:
                         tl = max(0, min(127, tl + wave['trim'] + att))
                     off = bi * 4 + local
-                    emit(n['a'], 0x30 + off, mul, 'SCCv2 operator multiple', -0.5)
-                    emit(n['a'], 0x40 + off, tl, 'SCCv2 operator level', -0.5)
-                    emit(n['a'], 0x50 + off, 31, 'SCCv2 operator attack', -0.5)
-                    emit(n['a'], 0x60 + off, eg['d1r'], 'SCCv2 operator first decay', -0.5)
-                    emit(n['a'], 0x70 + off, eg['d2r'], 'SCCv2 operator second decay', -0.5)
+                    emit(n['a'], 0x30 + off, mul, f'{label} operator multiple', -0.5)
+                    emit(n['a'], 0x40 + off, tl, f'{label} operator level', -0.5)
+                    emit(n['a'], 0x50 + off, 31, f'{label} operator attack', -0.5)
+                    emit(n['a'], 0x60 + off, eg['d1r'], f'{label} operator first decay', -0.5)
+                    emit(n['a'], 0x70 + off, eg['d2r'], f'{label} operator second decay', -0.5)
                     emit(n['a'], 0x80 + off, (eg['d1l'] << 4) | eg['rr'],
-                         'SCCv2 operator decay level/release', -0.5)
+                         f'{label} operator decay level/release', -0.5)
                 block, fnum, *_ = _opna_pitch(hz, clock)
                 emit(n['a'], 0xA4 + local, (block << 3) | (fnum >> 8),
-                     'SCCv2 pitch high atomic')
+                     f'{label} pitch high atomic')
                 emit(n['a'], 0xA0 + local, fnum & 255,
-                     'SCCv2 pitch low commit')
+                     f'{label} pitch low commit')
                 chbits = (t % 3) | ((t // 3) << 2)
-                emit(n['a'], 0x28, 0xF0 | chbits, 'SCCv2 gate start')
-                emit(end, 0x28, chbits, 'SCCv2 gate end', -1)
-    plan = _fits_plan(fits)
-    plan['scc_v2_allocation'] = {str(k): v for k, v in allocation.items()}
+                emit(n['a'], 0x28, 0xF0 | chbits, f'{label} gate start')
+                emit(end, 0x28, chbits, f'{label} gate end', -1)
+    plan = _fits_plan(fits, prefix)
+    plan[f'{prefix}_allocation'] = {str(k): v for k, v in allocation.items()}
     return rows, losses, allocation, plan

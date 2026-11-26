@@ -104,6 +104,14 @@ def build_parser():
                              'tools/scc_v2/setup_renderers.sh installs them)')
     parser.add_argument('--scc-fm-parametric', action='store_true', dest='scc_v2',
                         help=argparse.SUPPRESS)
+    parser.add_argument('--huc6280-v2', action='store_true',
+                        help='HuC6280v2: project HuC6280 waveform voices in '
+                             'variant VGMs by fitting FM parameters to each '
+                             'waveform and its observed volume trajectory '
+                             '(per-waveform spectral patch and envelope fits '
+                             'against renderer cores) instead of the additive '
+                             'route. Uses the same renderers as --scc-v2 '
+                             '(MSX_SCCV2_* locations)')
     parser.add_argument('--opna-law', action='store_true',
                         help='Apply the measured OPN2>OPNA conversion law to the '
                              'OPNA FM lane of OPN2 target and variant VGMs '
@@ -224,6 +232,7 @@ def _update_song_variants(path, relative, package, output, args):
         summaries = export_variants(performance, stage_root, stem, force=args.force,
                                    dcsg_gain=args.dcsg_gain, opna_law=args.opna_law,
                                    scc_v2=args.scc_v2,
+                                   huc6280_v2=args.huc6280_v2,
                                    soundcore_levels=args.soundcore_levels,
                                    volume_offsets=dict(
                                        opm_melody=args.v_offset_opm_melody,
