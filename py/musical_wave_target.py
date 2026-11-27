@@ -6,6 +6,18 @@ from psg_scc_opm import carrier_tl, opm_pitch, square_voice, waveform_voice
 
 AY_CLOCK = 1789773
 
+# The OPL family's MULT field is not linear: fields 11 and 13
+# sound x10 and x12, and fields 14 and 15 both sound x15, so
+# harmonics 11, 13, 14 (and anything above 15) have no exact
+# field.  Map such a harmonic to the field whose actual
+# multiplier is nearest, and record the approximation.
+_OPL_MULT_ACTUAL = (0.5, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 10, 12, 12, 15, 15)
+
+
+def _opl_mult_field(harmonic):
+    return min(range(1, 16),
+               key=lambda field: abs(math.log2(_OPL_MULT_ACTUAL[field] / harmonic)))
+
 
 def curve_value(curve, sample, default=None):
     value = default
@@ -138,7 +150,7 @@ def project_waves(performance, target_chip, clock, reserved=(), *, force=False, 
             for bank in range(len(spectrum.harmonics)):
                 ch=target+bank
                 emit_y8950(at,ch,0xb0+ch,(block<<2)|(fnum>>8),reason,order)
-        started=False;last_pitch=None
+        started=False;last_pitch=None;mult_approx_noted=False
         for at in times(unit):
             voice=voices.get(curve_value(unit.voice_curve,at))
             identity=voice.voice_id if voice else device.chip
@@ -186,10 +198,14 @@ def project_waves(performance, target_chip, clock, reserved=(), *, force=False, 
                     # TL steps are 0.75 dB on both chips; the YMF262
                     # range ends at 63, so quieter partials clamp.
                     tl=max(0,min(63,carrier_tl(level*amplitude)))
+                    mult=_opl_mult_field(harmonic)
+                    if _OPL_MULT_ACTUAL[mult]!=harmonic and not mult_approx_noted:
+                        losses['wave_harmonic_multiplier_approximated']+=1
+                        mult_approx_noted=True
                     for reg,value in ((0x20+off,0x21),(0x40+off,63),
                                       (0x60+off,0xf0),(0x80+off,0x0f),(0xe0+off,0)):
                         emit_opl3(at,ch,reg,value,'wave spectrum silent modulator')
-                    for reg,value in ((0x20+off+3,0x20|harmonic),(0x40+off+3,tl),
+                    for reg,value in ((0x20+off+3,0x20|mult),(0x40+off+3,tl),
                                       (0x60+off+3,0xf0),(0x80+off+3,0x0f),(0xe0+off+3,0)):
                         emit_opl3(at,ch,reg,value,'wave spectrum and musical volume')
                     emit_opl3(at,ch,0xc0+ch%9,0x30,'additive voice stereo')
@@ -204,10 +220,14 @@ def project_waves(performance, target_chip, clock, reserved=(), *, force=False, 
                     # as in the opl3 arm; the Y8950 has no waveform
                     # select, so no 0xe0 writes are emitted.
                     tl=max(0,min(63,carrier_tl(level*amplitude)))
+                    mult=_opl_mult_field(harmonic)
+                    if _OPL_MULT_ACTUAL[mult]!=harmonic and not mult_approx_noted:
+                        losses['wave_harmonic_multiplier_approximated']+=1
+                        mult_approx_noted=True
                     for reg,value in ((0x20+off,0x21),(0x40+off,63),
                                       (0x60+off,0xf0),(0x80+off,0x0f)):
                         emit_y8950(at,ch,reg,value,'wave spectrum silent modulator')
-                    for reg,value in ((0x20+off+3,0x20|harmonic),(0x40+off+3,tl),
+                    for reg,value in ((0x20+off+3,0x20|mult),(0x40+off+3,tl),
                                       (0x60+off+3,0xf0),(0x80+off+3,0x0f)):
                         emit_y8950(at,ch,reg,value,'wave spectrum and musical volume')
                     emit_y8950(at,ch,0xc0+ch,0,'additive voice')
