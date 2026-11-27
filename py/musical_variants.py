@@ -396,7 +396,7 @@ def _project_opl3(performance, *, force=False, dcsg_gain=.25,
             raise ValueError('Waveform voices exceed OPL3 FM capacity (use --force for explicit omission)')
         rows.extend(wave_rows);losses.update(wave_losses)
         plan['waveform_allocation']={str(k):v for k,v in wave_allocation.items()}
-        scc_used|={base+k for base in wave_allocation.values() for k in range(4)}
+        scc_used|={base+k for base in wave_allocation.values() for k in range(2)}
     opll_device=next((d.device_id for d in performance.devices if d.chip=='opll'),None)
     aux,aux_losses=project_psg_opll(performance,dcsg_gain=dcsg_gain,
         opna=False,force=True,opll_fm_device=opll_device)
@@ -500,7 +500,7 @@ def _project_opl3_layer(performance, *, force=False, include_psg=False,
         if wave_losses.get('wave_channel_capacity_units_omitted') and not force:
             raise ValueError('Waveform voices exceed OPL3 FM capacity (use --force for explicit omission)')
         rows.extend(wave_rows);losses.update(wave_losses)
-        scc_used|={base+k for base in wave_allocation.values() for k in range(4)}
+        scc_used|={base+k for base in wave_allocation.values() for k in range(2)}
     if scc_placements:
         from musical_opl3_scc import project_scc_opl3_extras
         ex_rows,ex_losses,ex_plan=project_scc_opl3_extras(
