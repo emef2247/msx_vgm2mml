@@ -91,11 +91,17 @@ def project_waves(performance, target_chip, clock, reserved=(), *, force=False, 
     if target_chip == 'opl3':
         from musical_opl3_target import (_OFFSETS as _opl3_offsets,
             _command as _opl3_command, _pitch as _opl3_pitch)
-        # Each doubled voice takes four consecutive YMF262 channels,
-        # one sine carrier per spectrum harmonic.
+        # Each wave voice takes two YMF262 channels; with the
+        # parallel connection (CNT=1, no feedback) both operators
+        # of a channel are independent sine carriers, so a voice's
+        # four spectrum harmonics take two channels and up to nine
+        # voices fit.  (The four-op pair modes offer no such
+        # packing: their parallel algorithm still routes one
+        # operator only as another's modulator and outputs three
+        # of the four, as the Nuked core's routing shows.)
         taken = set(reserved)
-        free = [base for base in (0, 4, 8, 12)
-                if all(base + k not in taken for k in range(4))]
+        free = [base for base in range(0, 18, 2)
+                if base not in taken and base + 1 not in taken]
     elif target_chip == 'y8950':
         from musical_opl_target import (_OFFSETS as _y8950_offsets,
             _pitch as _y8950_pitch)
@@ -139,8 +145,7 @@ def project_waves(performance, target_chip, clock, reserved=(), *, force=False, 
         def gate_off_opl3(at,reason,order=0):
             if last_pitch is None:return
             block,fnum=last_pitch
-            for bank in range(len(spectrum.harmonics)):
-                ch=target+bank
+            for ch in (target,target+1):
                 emit_opl3(at,ch,0xb0+ch%9,(block<<2)|(fnum>>8),reason,order)
         def emit_y8950(at,ch,reg,val,reason,order=0):
             rows.append(record(unit,at,bytes((0x5c,reg,val&255)),reason,order))
@@ -191,24 +196,23 @@ def project_waves(performance, target_chip, clock, reserved=(), *, force=False, 
                 if not started:emit(at,8,0x78|target,'musical gate start')
             elif target_chip=='opl3':
                 block,fnum=_opl3_pitch(hz,clock);last_pitch=(block,fnum)
-                for bank,(harmonic,amplitude) in enumerate(zip(spectrum.harmonics,spectrum.amplitudes)):
-                    ch=target+bank;off=_opl3_offsets[ch%9]
-                    # A 2-op unit in FM connection: the modulator is
-                    # held silent and the carrier sounds the harmonic.
-                    # TL steps are 0.75 dB on both chips; the YMF262
+                for slot,(harmonic,amplitude) in enumerate(zip(spectrum.harmonics,spectrum.amplitudes)):
+                    ch=target+slot//2;off=_opl3_offsets[ch%9]+3*(slot%2)
+                    # The channel runs the parallel connection
+                    # (CNT=1, no feedback), so each operator is an
+                    # independent sine carrier for one spectrum
+                    # harmonic.  TL steps are 0.75 dB; the YMF262
                     # range ends at 63, so quieter partials clamp.
                     tl=max(0,min(63,carrier_tl(level*amplitude)))
                     mult=_opl_mult_field(harmonic)
                     if _OPL_MULT_ACTUAL[mult]!=harmonic and not mult_approx_noted:
                         losses['wave_harmonic_multiplier_approximated']+=1
                         mult_approx_noted=True
-                    for reg,value in ((0x20+off,0x21),(0x40+off,63),
+                    for reg,value in ((0x20+off,0x20|mult),(0x40+off,tl),
                                       (0x60+off,0xf0),(0x80+off,0x0f),(0xe0+off,0)):
-                        emit_opl3(at,ch,reg,value,'wave spectrum silent modulator')
-                    for reg,value in ((0x20+off+3,0x20|mult),(0x40+off+3,tl),
-                                      (0x60+off+3,0xf0),(0x80+off+3,0x0f),(0xe0+off+3,0)):
                         emit_opl3(at,ch,reg,value,'wave spectrum and musical volume')
-                    emit_opl3(at,ch,0xc0+ch%9,0x30,'additive voice stereo')
+                for ch in (target,target+1):
+                    emit_opl3(at,ch,0xc0+ch%9,0x31,'additive voice stereo and parallel connection')
                     emit_opl3(at,ch,0xa0+ch%9,fnum&255,'musical pitch')
                     emit_opl3(at,ch,0xb0+ch%9,(block<<2)|(fnum>>8)|0x20,'musical pitch and gate')
             elif target_chip=='y8950':

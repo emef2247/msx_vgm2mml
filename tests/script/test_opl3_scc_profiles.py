@@ -1,9 +1,11 @@
 """SCC lanes project to OPL3 through the additive wave projection.
 
 The OPL3 SCC route is the same algorithm as the OPM / OPNA bases:
-one operator per spectrum partial, four 2-op channels per voice
-(musical_wave_target's opl3 arm).  An earlier fitted-4-op route
-was retired on 2026-11-28 by the owner's direction.
+one operator per spectrum partial (musical_wave_target's opl3
+arm), with each voice's four partials on two YMF262 channels in
+the parallel connection, both operators sounding as carriers.
+An earlier fitted-4-op route was retired on 2026-11-28 by the
+owner's direction.
 """
 from pathlib import Path
 import sys
@@ -16,17 +18,18 @@ from test_musical_variants import performance
 
 
 class Opl3SccProfileTests(unittest.TestCase):
-    def test_opl3_profile_places_scc_lane_on_four_additive_channels(self):
+    def test_opl3_profile_places_scc_lane_on_a_parallel_channel_pair(self):
         rows, prefix, losses, plan = project_variant(performance(), 'opl3')
-        # No 4-op pair enable is emitted for an SCC-only source.
+        # No four-op pair enable: the voice's carriers are two
+        # 2-op channels in the parallel connection.
         enables = [r for r in rows if r['command'][:2] == bytes((0x5f, 0x04))]
         self.assertEqual(enables, [])
-        # The lane's voice keys on four consecutive 2-op channels.
+        # The lane's voice keys on the two channels of its pair.
         keyon_regs = {r['command'][1] for r in rows
                       if r['command'][0] == 0x5e
                       and 0xb0 <= r['command'][1] <= 0xb8
                       and r['command'][2] & 0x20}
-        self.assertEqual(keyon_regs, {0xb0, 0xb1, 0xb2, 0xb3})
+        self.assertEqual(keyon_regs, {0xb0, 0xb1})
         self.assertIn('waveform_allocation', plan)
         self.assertEqual(plan['waveform_allocation']["('scc:0', 0)"], 0)
         self.assertNotIn('scc_opl3_fits', plan)
