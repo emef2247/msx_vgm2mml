@@ -330,14 +330,17 @@ def _project_opl3(performance, *, force=False, dcsg_gain=.25,
     OPLL voices project through the commercially observed
     conversion table, Y8950 sources re-emit on the OPL3's OPL
     banks and YMF262 sources re-emit natively (4-op pairs
-    included).  The chip has no PCM unit.  SCC waveform voices
-    take a fitted 4-op unit per lane as their base voice, with
-    2-op extra carriers for concentrated fit residuals
-    (musical_opl3_scc).  NES APU / FDS and HuC6280 waveform
-    voices project through the established four-harmonic wave
-    projection (the opl3 arm of musical_wave_target), as on the
-    OPM / OPNA bases; lanes beyond the channel budget are an
-    explicit omission under --force only.
+    included).  The chip has no PCM unit.  Waveform voices
+    (SCC, NES APU / FDS, HuC6280) project through the established
+    four-harmonic wave projection (the opl3 arm of
+    musical_wave_target), the same additive algorithm as on the
+    OPM / OPNA bases: one operator per spectrum partial, four
+    2-op channels per voice.  (An earlier route fitted each SCC
+    waveform to a 4-op FM unit plus extra carriers; its coarse
+    candidate family left per-harmonic errors of tens of dB on
+    the chip, so the owner directed the OPL3 SCC route back to
+    the additive algorithm, 2026-11-28.)  Lanes beyond the
+    channel budget are an explicit omission under --force only.
     """
     from musical_opl3_target import project_opl3_fm
     allowed={'opll','y8950','ymf262','psg','dcsg','nesapu','huc6280','segapcm','scc'}
@@ -353,24 +356,19 @@ def _project_opl3(performance, *, force=False, dcsg_gain=.25,
     rows=[];losses=Counter();plan={}
     fm_rows,fm_losses,allocation=project_opl3_fm(performance,force=force)
     rows.extend(fm_rows);losses.update(fm_losses)
-    scc_used=set(allocation.values());scc_placements={}
-    if 'scc' in present:
-        # SCC lanes take 4-op pairs as their base voice, with 2-op
-        # extra carriers for concentrated fit residuals once the
-        # waveform lanes below have taken their channels.  The
-        # SCCv2 route replaces the base voice wholesale and
-        # has no extras stage.
-        if scc_v2:
-            from scc_v2 import project_scc_opl3_v2 as scc_base
-        else:
-            from musical_opl3_scc import project_scc_opl3_base as scc_base
+    scc_used=set(allocation.values())
+    if scc_v2 and 'scc' in present:
+        # The SCCv2 route replaces the SCC base voice wholesale
+        # with fitted 4-op voices and has no extras stage.  The
+        # default route projects SCC through the wave projection
+        # below, like every other waveform source.
+        from scc_v2 import project_scc_opl3_v2 as scc_base
         scc_rows,scc_losses,scc_placements,scc_used,scc_plan=scc_base(
             performance,scc_used,force=force)
         if (scc_losses.get('scc_opl3_lanes_omitted_capacity') or
                 scc_losses.get('scc_v2_lanes_omitted_capacity')) and not force:
             raise ValueError('SCC lanes exceed OPL3 4-op pair capacity (use --force for explicit omission)')
         rows.extend(scc_rows);losses.update(scc_losses);plan.update(scc_plan)
-        if scc_v2:scc_placements={}
     if huc6280_v2 and 'huc6280' in present:
         # The HuC6280v2 route takes the HuC6280 wave lanes as
         # fitted 4-op voices; the wave projection below keeps the
@@ -381,14 +379,15 @@ def _project_opl3(performance, *, force=False, dcsg_gain=.25,
         if huc_losses.get('huc6280_v2_lanes_omitted_capacity') and not force:
             raise ValueError('HuC6280 lanes exceed OPL3 4-op pair capacity (use --force for explicit omission)')
         rows.extend(huc_rows);losses.update(huc_losses);plan.update(huc_plan)
-    wave_chips={'nesapu','huc6280'}&present
+    wave_chips={'nesapu','huc6280','scc'}&present
     if huc6280_v2:wave_chips.discard('huc6280')
+    if scc_v2:wave_chips.discard('scc')
     if wave_chips:
-        # Waveform sources (NES APU / FDS, HuC6280) project through
-        # the four-harmonic wave projection, as on the OPM / OPNA
-        # bases.  A waveform lane has no native fallback here, so
-        # exceeding the budget is an explicit omission under
-        # --force only.
+        # Waveform sources (SCC, NES APU / FDS, HuC6280) project
+        # through the four-harmonic wave projection, as on the
+        # OPM / OPNA bases.  A waveform lane has no native
+        # fallback here, so exceeding the budget is an explicit
+        # omission under --force only.
         from musical_wave_target import project_waves
         wave_rows,wave_losses,wave_allocation=project_waves(performance,'opl3',14318180,
             reserved=scc_used,force=True,
@@ -398,11 +397,6 @@ def _project_opl3(performance, *, force=False, dcsg_gain=.25,
         rows.extend(wave_rows);losses.update(wave_losses)
         plan['waveform_allocation']={str(k):v for k,v in wave_allocation.items()}
         scc_used|={base+k for base in wave_allocation.values() for k in range(4)}
-    if scc_placements:
-        from musical_opl3_scc import project_scc_opl3_extras
-        ex_rows,ex_losses,ex_plan=project_scc_opl3_extras(
-            performance,scc_placements,scc_used,force=force)
-        rows.extend(ex_rows);losses.update(ex_losses);plan.update(ex_plan)
     opll_device=next((d.device_id for d in performance.devices if d.chip=='opll'),None)
     aux,aux_losses=project_psg_opll(performance,dcsg_gain=dcsg_gain,
         opna=False,force=True,opll_fm_device=opll_device)
@@ -430,7 +424,7 @@ def _project_opl3(performance, *, force=False, dcsg_gain=.25,
 def _merge_pair_enable(rows):
     """Combine every 0x104 setup write into one with OR'd masks.
 
-    The FM projection and the SCC 4-op projection each emit the
+    The FM projection and the SCCv2 4-op route each emit the
     four-op pair enable for the pairs they own; the register holds
     one mask, so the writes must merge instead of overwriting.
     """
