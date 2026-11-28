@@ -79,6 +79,31 @@ def _volume_offsets(volume_offsets):
 def _write(performance, rows, prefix, path):
     from native_imports.vgm_timing import command_times
     rows=sorted(rows,key=lambda row:(row['sample'],row.get('order',0)))
+    # OPL3 F-number writes are load-bearing as A0/B0 pairs on real
+    # hardware: when a channel's B0 is written, its A0 partner at the
+    # same sample must reach the chip even when the value repeats the
+    # previous note, or the channel can sound at a stale pitch (the
+    # failure eseopl3patcher's A0/B0 alignment addresses).  Protect
+    # every A0 row that stands next to a same-sample B0 row for its
+    # channel (either side: A->B at key-on, B->A at key-off) from the
+    # state dedup below.
+    protected=set();last_ab={};pending_b={}
+    for index,row in enumerate(rows):
+        command=row['command']
+        if command[0] not in (0x5e,0x5f):continue
+        reg=command[1]
+        if 0xa0<=reg<=0xa8:
+            chan=(command[0],reg-0xa0)
+            prev_b=pending_b.pop(chan,None)
+            if prev_b is not None and rows[prev_b]['sample']==row['sample']:
+                protected.add(index)
+            last_ab[chan]=(index,row['sample'])
+        elif 0xb0<=reg<=0xb8:
+            chan=(command[0],reg-0xb0)
+            prev=last_ab.get(chan)
+            if prev is not None and prev[1]==row['sample']:
+                protected.add(prev[0])
+            last_ab[chan]=(index,row['sample']);pending_b[chan]=index
     header=bytearray(256);header[:4]=b'Vgm '
     body=bytearray(prefix);cursor=0;loop_address=None
     loop=performance.song_loop_sample
@@ -115,7 +140,7 @@ def _write(performance, rows, prefix, path):
             or command[0] in (0x5c,0xac) and 0x20<=reg<=0xc8
             or command[0] in (0x5e,0x5f) and 0x20<=reg<=0xf5)
         key=(command[0],reg)
-        row['emitted']=not (state_only and cache.get(key)==command[2])
+        row['emitted']=index in protected or not (state_only and cache.get(key)==command[2])
         if row['emitted']:
             body.extend(command);cache[key]=command[2]
     if any(row['command'][0]==0xac for row in rows):
