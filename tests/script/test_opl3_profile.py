@@ -138,7 +138,9 @@ class Opl3ProfileTests(unittest.TestCase):
             if v.voice_id==unit.voice_curve[0][1]).parameters)
         ops=[dict(o) for o in voice['operators']]
         self.assertEqual([o['multiple'] for o in ops],[1,2,3,4])
-        self.assertEqual(unit.volume_curve,((0,5),))
+        # The key-on pair is emitted 16 samples after its setup writes
+        # (the writer's OPL3 key-on wait, default 16).
+        self.assertEqual(unit.volume_curve,((16,5),))
 
     def test_opm_source_is_unavailable(self):
         body=b''.join((

@@ -92,6 +92,13 @@ def build_parser():
                              'and variant VGMs (default 0.25, the level settled by '
                              'real-hardware listening 2026-11-08; 1.0 = no shift, '
                              'e.g. 0.036 matches the x68k PCM balance)')
+    parser.add_argument('--opl3-keyon-wait', type=int, default=16,
+                        help='OPL3 key-on timing care in variant VGMs, in '
+                             '44.1 kHz samples: a key-on A0/B0 pair is emitted '
+                             'this long after its setup writes, and a key-on '
+                             'following the same channel\'s key-off sooner is '
+                             'delayed to keep that off->on interval (default '
+                             '16, eseopl3patcher\'s discipline; 0 disables)')
     parser.add_argument('--scc-v2', action='store_true',
                         help='SCCv2: project SCC waveform voices in variant VGMs '
                              'by fitting FM parameters to each waveform and its '
@@ -231,6 +238,7 @@ def _update_song_variants(path, relative, package, output, args):
         performance = build_native_performance(path, stage_root / 'native', stem)
         summaries = export_variants(performance, stage_root, stem, force=args.force,
                                    write_writes_csv=args.debug or args.dump_passes,
+                                   opl3_keyon_wait=args.opl3_keyon_wait,
                                    dcsg_gain=args.dcsg_gain, opna_law=args.opna_law,
                                    scc_v2=args.scc_v2,
                                    huc6280_v2=args.huc6280_v2,

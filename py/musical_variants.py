@@ -76,7 +76,7 @@ def _volume_offsets(volume_offsets):
     return {**DEFAULT_VOLUME_OFFSETS, **(volume_offsets or {})}
 
 
-def _write(performance, rows, prefix, path):
+def _write(performance, rows, prefix, path, *, opl3_keyon_wait=16):
     from native_imports.vgm_timing import command_times
     rows=sorted(rows,key=lambda row:(row['sample'],row.get('order',0)))
     # OPL3 F-number writes are load-bearing as A0/B0 pairs on real
@@ -87,7 +87,7 @@ def _write(performance, rows, prefix, path):
     # every A0 row that stands next to a same-sample B0 row for its
     # channel (either side: A->B at key-on, B->A at key-off) from the
     # state dedup below.
-    protected=set();last_ab={};pending_b={}
+    protected=set();last_ab={};pending_b={};pair_partner={}
     for index,row in enumerate(rows):
         command=row['command']
         if command[0] not in (0x5e,0x5f):continue
@@ -102,8 +102,47 @@ def _write(performance, rows, prefix, path):
             chan=(command[0],reg-0xb0)
             prev=last_ab.get(chan)
             if prev is not None and prev[1]==row['sample']:
-                protected.add(prev[0])
+                protected.add(prev[0]);pair_partner[index]=prev[0]
             last_ab[chan]=(index,row['sample']);pending_b[chan]=index
+    # OPL3 key-on timing care, following eseopl3patcher's discipline:
+    # a key-on's A0/B0 pair is emitted opl3_keyon_wait samples after
+    # the note's own setup writes, and a key-on that would follow the
+    # same channel's key-off by less than that is delayed until the
+    # off->on interval reaches it.  Only the pair moves; no other
+    # write is retimed, and the pair never crosses the channel's next
+    # B0 write or the end of the performance.
+    eff={}
+    if opl3_keyon_wait>0:
+        following={};next_b0={}
+        for index in range(len(rows)-1,-1,-1):
+            command=rows[index]['command']
+            if command[0] in (0x5e,0x5f) and 0xb0<=command[1]<=0xb8:
+                chan=(command[0],command[1]-0xb0)
+                following[index]=next_b0.get(chan);next_b0[chan]=rows[index]['sample']
+        key_state={};last_off={}
+        for index,row in enumerate(rows):
+            command=row['command']
+            if command[0] not in (0x5e,0x5f):continue
+            reg=command[1]
+            if not 0xb0<=reg<=0xb8:continue
+            chan=(command[0],reg-0xb0);on=bool(command[2]&0x20)
+            if on and not key_state.get(chan,False):
+                target=row['sample']+opl3_keyon_wait
+                if chan in last_off:
+                    target=max(target,last_off[chan]+opl3_keyon_wait)
+                nxt=following.get(index)
+                if nxt is not None:target=min(target,nxt)
+                target=min(target,performance.end_sample)
+                if target>row['sample']:
+                    eff[index]=target
+                    partner=pair_partner.get(index)
+                    if partner is not None:eff[partner]=target
+            if on!=key_state.get(chan,False):
+                key_state[chan]=on
+                if not on:last_off[chan]=row['sample']
+    emission=sorted(range(len(rows)),
+        key=lambda i:(eff.get(i,rows[i]['sample']),rows[i]['sample'],
+                      rows[i].get('order',0),i))
     header=bytearray(256);header[:4]=b'Vgm '
     body=bytearray(prefix);cursor=0;loop_address=None
     loop=performance.song_loop_sample
@@ -121,8 +160,9 @@ def _write(performance, rows, prefix, path):
             cache.clear()
         wait(sample-cursor);cursor=sample
     cache={}
-    for index,row in enumerate(rows):
-        advance(row['sample'])
+    for index in emission:
+        row=rows[index]
+        advance(eff.get(index,row['sample']))
         row['write_id']=index;row['target_address']=256+len(body)
         command=row['command']
         if command[0]==0x67:
@@ -836,7 +876,7 @@ def project_variant(performance, profile, *, force=False, dcsg_gain=.25, opna_la
 
 def export_variants(performance, outdir, stem, *, force=False, dcsg_gain=.25, opna_law=False,
                     soundcore_levels=False, volume_offsets=None, scc_v2=False,
-                    huc6280_v2=False, write_writes_csv=True):
+                    huc6280_v2=False, write_writes_csv=True, opl3_keyon_wait=16):
     root=Path(outdir);root.mkdir(parents=True,exist_ok=True);results={}
     for profile in PROFILES:
         folder=root/variant_folder(profile);folder.mkdir(parents=True,exist_ok=True)
@@ -855,7 +895,8 @@ def export_variants(performance, outdir, stem, *, force=False, dcsg_gain=.25, op
                 soundcore_levels=soundcore_levels,
                 volume_offsets=volume_offsets,
                 scc_v2=scc_v2,huc6280_v2=huc6280_v2)
-            rows=_write(performance,rows,prefix,path)
+            rows=_write(performance,rows,prefix,path,
+                opl3_keyon_wait=opl3_keyon_wait)
             # The per-write evidence CSV is diagnostics: callers that
             # discard the diagnostics tree pass write_writes_csv=False,
             # because for row-heavy songs the dump dwarfs the conversion
