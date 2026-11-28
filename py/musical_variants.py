@@ -811,7 +811,7 @@ def project_variant(performance, profile, *, force=False, dcsg_gain=.25, opna_la
 
 def export_variants(performance, outdir, stem, *, force=False, dcsg_gain=.25, opna_law=False,
                     soundcore_levels=False, volume_offsets=None, scc_v2=False,
-                    huc6280_v2=False):
+                    huc6280_v2=False, write_writes_csv=True):
     root=Path(outdir);root.mkdir(parents=True,exist_ok=True);results={}
     for profile in PROFILES:
         folder=root/variant_folder(profile);folder.mkdir(parents=True,exist_ok=True)
@@ -831,12 +831,17 @@ def export_variants(performance, outdir, stem, *, force=False, dcsg_gain=.25, op
                 volume_offsets=volume_offsets,
                 scc_v2=scc_v2,huc6280_v2=huc6280_v2)
             rows=_write(performance,rows,prefix,path)
-            with (folder/(stem+'.writes.csv')).open('w',newline='',encoding='utf-8') as stream:
-                fields=['write_id','sample','order','device_id','unit_id','source_indices','reason','command_hex','target_address','emitted']
-                writer=csv.DictWriter(stream,fieldnames=fields);writer.writeheader()
-                for row in rows:
-                    writer.writerow({k:(row['command'].hex() if k=='command_hex' else
-                        json.dumps(row.get(k)) if k=='source_indices' else row.get(k,'')) for k in fields})
+            # The per-write evidence CSV is diagnostics: callers that
+            # discard the diagnostics tree pass write_writes_csv=False,
+            # because for row-heavy songs the dump dwarfs the conversion
+            # itself (SALAMD01: ~2.4 GB for the sfg01 profile alone).
+            if write_writes_csv:
+                with (folder/(stem+'.writes.csv')).open('w',newline='',encoding='utf-8') as stream:
+                    fields=['write_id','sample','order','device_id','unit_id','source_indices','reason','command_hex','target_address','emitted']
+                    writer=csv.DictWriter(stream,fieldnames=fields);writer.writeheader()
+                    for row in rows:
+                        writer.writerow({k:(row['command'].hex() if k=='command_hex' else
+                            json.dumps(row.get(k)) if k=='source_indices' else row.get(k,'')) for k in fields})
             result.update(status='success',path=str(path),writes=sum(r['emitted'] for r in rows),planned_writes=len(rows),losses=losses,plan=plan,
                 song_loop_sample=performance.song_loop_sample)
             parent=PROFILE_PARENTS.get(profile)

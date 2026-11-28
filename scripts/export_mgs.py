@@ -230,6 +230,7 @@ def _update_song_variants(path, relative, package, output, args):
         from musical_variants import export_variants
         performance = build_native_performance(path, stage_root / 'native', stem)
         summaries = export_variants(performance, stage_root, stem, force=args.force,
+                                   write_writes_csv=args.debug or args.dump_passes,
                                    dcsg_gain=args.dcsg_gain, opna_law=args.opna_law,
                                    scc_v2=args.scc_v2,
                                    huc6280_v2=args.huc6280_v2,

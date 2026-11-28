@@ -72,7 +72,10 @@ def evidence(out, stem='song'):
 
 
 def variant_pass(source, out, enabled=True, force=False):
-    argv = [str(source), '--outdir', str(out)]
+    # Callers inspect the diagnostics evidence (assert_profiles reads the
+    # staged writes.csv), so run with --debug: without it the per-write
+    # CSVs are not generated at all.
+    argv = [str(source), '--outdir', str(out), '--debug']
     if enabled:
         argv.append('--vgm-variants')
     if force:
