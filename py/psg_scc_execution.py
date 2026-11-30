@@ -128,6 +128,16 @@ def build_psg_scc(performance, *, source_raw=None, timing=None, clock_hz=1789773
     if source_raw is not None:
         env = [0, 0]
         articulation = []
+        # K052539 (SCC-I) waveform RAM spans five channels
+        # (registers 0-159); the K051649 window ends at 127.
+        scc_wave_limit = 128
+        if chip == 'scc':
+            try:
+                from vgm_io import read_vgm_header
+                if read_vgm_header(source_raw)['scc_clock_raw'] & 0x80000000:
+                    scc_wave_limit = 160
+            except Exception:
+                pass
         for event_id, event in enumerate(command_times(source_raw)):
             source_end = max(source_end, event.vgmticks + event.wait_samples)
             pos = event.address
@@ -148,7 +158,7 @@ def build_psg_scc(performance, *, source_raw=None, timing=None, clock_hz=1789773
                     raw('psg_envelope_shape', (value & 15,))
             elif chip == 'scc' and event.command == 0xd2:
                 port, reg, value = source_raw[pos+1:pos+4]
-                if port in (0, 4) and reg < 128:
+                if port in (0, 4) and reg < scc_wave_limit:
                     raw('wave_write', (reg // 32, reg % 32, value))
                 elif port == 3:
                     articulation.append((event.vgmticks, event_id, value & 31))

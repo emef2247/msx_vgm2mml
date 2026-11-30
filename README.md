@@ -52,6 +52,7 @@ Blueprintでは、音色や音量の再現よりも、音符・音価・休符�
 | PSG／SSG（AY系） | ○ | ○ | ○ |
 | OPLL（YM2413） | ○ | ○ | ○ |
 | SCC | ○ | ○ | ○ |
+| SCC-I（K052539） | ○ | ○ | ○ |
 | DCSG（SN76489） | ― | ○ | ○ |
 | DCSGx2 | ― | ○ | ○ |
 | HuC6280 | △ | ○ | △ |
@@ -68,7 +69,7 @@ Blueprintでは、音色や音量の再現よりも、音符・音価・休符�
 
 ### MGS変換
 
-PSG／SSG、OPLL、SCCの演奏情報をMGSDRV用MMLに変換します。
+PSG／SSG、OPLL、SCC、SCC-Iの演奏情報をMGSDRV用MMLに変換します。
 
 ## VGM出力
 
@@ -113,13 +114,13 @@ MGSDRV本体は16KBを超える演奏データも処理できますが、プレ�
 
 1本目のカートリッジのプロファイルが入力音源ごとに生成されるかの一覧です（○：生成される、△：制限あり・未変換部分あり、—：生成されない）。
 
-| プロファイル | psg | psg_scc | opll | dcsg | dcsgx2 | apu | apu_fds | huc6280 | opna | opm | opn2 | opm_msm6258 | opm_segapcm | opn | opn_segapcm |
-|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| sfg01 | ○ | ○ | ○ | ○ | ○ | ○ | ○ | △ | ○ | ○ | △ | △ | △ | ○ | △ |
-| makoto | ○ | ○ | ○ | ○ | ○ | ○ | ○ | △ | ○ | ○ | ○ | ○ | △ | ○ | △ |
-| misato | ○ | ○ | ○ | ○ | ○ | △ | △ | △ | △ | ○ | △ | △ | △ | ○ | △ |
-| msxaudio | ○ | — | ○ | ○ | ○ | ○ | △ | △ | — | — | — | — | — | — | — |
-| opl3 | ○ | — | ○ | ○ | ○ | ○ | ○ | △ | — | — | — | — | — | — | — |
+| プロファイル | psg | scc | scci | opll | dcsg | dcsgx2 | apu | apu_fds | huc6280 | opna | opm | opn2 | opm_msm6258 | opm_segapcm | opn | opn_segapcm |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| sfg01 | ○ | ○ | ○ | ○ | ○ | ○ | ○ | ○ | △ | ○ | ○ | △ | △ | △ | ○ | △ |
+| makoto | ○ | ○ | ○ | ○ | ○ | ○ | ○ | ○ | △ | ○ | ○ | ○ | ○ | △ | ○ | △ |
+| misato | ○ | ○ | ○ | ○ | ○ | ○ | △ | △ | △ | △ | ○ | △ | △ | △ | ○ | △ |
+| msxaudio | ○ | — | — | ○ | ○ | ○ | ○ | △ | △ | — | — | — | — | — | — | — |
+| opl3 | ○ | ○ | ○ | ○ | ○ | ○ | ○ | ○ | ○ | — | — | — | — | — | — | — |
 
 各プロファイルでは、入力VGMから抽出した演奏情報を、対応するサウンドカートリッジの音源へ割り当てます。
 複数の音源が混在する場合は、音源ごとの優先順位に従ってチャンネルを割り当てます。音源の仕様やチャンネル数の制約により、一部の演奏情報を再現できない場合があります。
@@ -217,6 +218,7 @@ The `--force` option does not guarantee successful conversion of every input. It
 | PSG / SSG (AY family) | Yes | Yes | Yes |
 | OPLL (YM2413) | Yes | Yes | Yes |
 | SCC | Yes | Yes | Yes |
+| SCC-I (K052539) | Yes | Yes | Yes |
 | DCSG (SN76489) | No | Yes | Yes |
 | DCSGx2 | No | Yes | Yes |
 | HuC6280 | Approximate | Yes | Approximate |
@@ -231,7 +233,7 @@ The `--force` option does not guarantee successful conversion of every input. It
 
 ### MGS Conversion
 
-Musical information from PSG/SSG, OPLL, and SCC is converted into MGSDRV-compatible MML.
+Musical information from PSG/SSG, OPLL, SCC, and SCC-I is converted into MGSDRV-compatible MML.
 
 ## VGM Output
 
@@ -273,13 +275,13 @@ Output goes to `vgm-variants/<first cartridge profile>/<song>.vgm`. Compositions
 
 Base profiles generated for each source type (Yes: generated, Approximate: generated with limitations or unconverted parts, No: not generated).
 
-| Profile | psg | psg_scc | opll | dcsg | dcsgx2 | apu | apu_fds | huc6280 | opna | opm | opn2 | opm_msm6258 | opm_segapcm | opn | opn_segapcm |
-|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
-| sfg01 | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Approximate | Yes | Yes | Approximate | Approximate | Approximate | Yes | Approximate |
-| makoto | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Approximate | Yes | Yes | Yes | Yes | Approximate | Yes | Approximate |
-| misato | Yes | Yes | Yes | Yes | Yes | Approximate | Approximate | Approximate | Approximate | Yes | Approximate | Approximate | Approximate | Yes | Approximate |
-| msxaudio | Yes | No | Yes | Yes | Yes | Yes | Approximate | Approximate | No | No | No | No | No | No | No |
-| opl3 | Yes | No | Yes | Yes | Yes | Yes | Yes | Approximate | No | No | No | No | No | No | No |
+| Profile | psg | scc | scci | opll | dcsg | dcsgx2 | apu | apu_fds | huc6280 | opna | opm | opn2 | opm_msm6258 | opm_segapcm | opn | opn_segapcm |
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+| sfg01 | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Approximate | Yes | Yes | Approximate | Approximate | Approximate | Yes | Approximate |
+| makoto | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Approximate | Yes | Yes | Yes | Yes | Approximate | Yes | Approximate |
+| misato | Yes | Yes | Yes | Yes | Yes | Yes | Approximate | Approximate | Approximate | Approximate | Yes | Approximate | Approximate | Approximate | Yes | Approximate |
+| msxaudio | Yes | No | No | Yes | Yes | Yes | Yes | Approximate | Approximate | No | No | No | No | No | No | No |
+| opl3 | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes | No | No | No | No | No | No | No |
 
 Each profile maps the musical information extracted from the input VGM to the sound chips available in the corresponding MSX sound cartridge configuration.
 When multiple sound sources are present, channels are allocated according to source priorities. Some performance details may not be reproduced due to hardware limitations or the number of available channels.

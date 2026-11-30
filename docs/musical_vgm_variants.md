@@ -54,8 +54,8 @@ rhythm unit instead of the FM one-shot table.
 | makoto | YM2608 at 8 MHz, plus native YM2413 and AY PSG |
 | misato | The makoto composition on the Misato (OPN3) cartridge: YM2608 at 8 MHz with no ADPCM unit, so PCM content has no destination and percussion plays on the native rhythm unit, plus native YM2413 and AY PSG |
 | msxaudio | Y8950 FM as the main target: YM2413 projected to Y8950 FM (the commercially observed conversion table) and its native rhythm unit, native Y8950 retained, Y8950 Delta-T for PCM, plus PSG. NES APU / FDS and HuC6280 waveform voices project through the four-harmonic wave projection; the nine FM channels hold two four-carrier voices, so further waveform lanes are an explicit omission under `--force` only |
-| opl3 | YMF262 FM as the main target: YM2413 projected to OPL3 FM (the commercially observed conversion table) and its rhythm unit, native Y8950 and YMF262 retained (4-op pairs included), plus PSG. NES APU / FDS and HuC6280 waveform voices project through the four-harmonic wave projection; waveform lanes beyond the four four-carrier voice groups are an explicit omission under `--force` only. No PCM destination; the 4-op FM projection is not established yet, so those sources are unavailable |
-| layered | YM2151 and YM2608 FM in parallel, YM2608 ADPCM-B / native rhythm, YM2413 and PSG |
+| opl3 | YMF262 FM as the main target: YM2413 projected to OPL3 FM (the commercially observed conversion table) and its rhythm unit, native Y8950 and YMF262 retained (4-op pairs included), plus PSG. SCC, NES APU / FDS and HuC6280 waveform voices project through the four-harmonic wave projection (one operator per spectrum partial, two 2-op channels per voice in the parallel connection), the same additive algorithm as the OPM / OPNA bases; waveform lanes beyond the nine two-channel voice groups are an explicit omission under `--force` only. No PCM destination |
+| layered | YM2151 and YM2608 FM in parallel, plus the YMF262 and Y8950 FM projections where the source admits them, YM2608 ADPCM-B / native rhythm, YM2413 and PSG |
 | **PCM complements: a second or later cartridge adds PCM playback** | |
 | sfg01_makoto | YM2151 FM, YM2608 ADPCM-B / native rhythm, YM2413 and PSG |
 | sfg01_msxaudio | YM2151 FM, Y8950 Delta-T, YM2413 and PSG |
@@ -71,7 +71,7 @@ rhythm unit instead of the FM one-shot table.
 | **Native chip kept** | |
 | sfg01_opllrhythm | sfg01 with the OPLL rhythm left native on the YM2413 |
 | scc_layered | Real SCC plus both FM layers |
-| psg_layered | Native AY PSG plus both FM doublings |
+| psg_layered | Native AY PSG plus the FM doublings |
 
 ## Layered FM
 
@@ -81,6 +81,15 @@ both targets. Each chip has its own allocation and approximation diagnostics
 under `plan.fm_layers`; the Makoto layer retains its six-channel limit even
 though SFG01 has eight. Without force, a required capacity omission blocks the
 profile; with force, omissions are reported separately for each FM layer.
+
+The OPL3 (YMF262) and MSX-AUDIO (Y8950) projections join as further layers
+(owner, 2026-11-25) for the sources their base profiles support, with the
+same per-layer entries in `plan.fm_layers`. A layer whose gate or capacity
+does not admit the source (an OPM source, for example, has no OPL3 or Y8950
+projection) is recorded there with its reason instead of failing the whole
+profile. The OPL layers carry their base profiles' rhythm-unit projection
+of OPLL percussion; the shared PSG/OPLL auxiliary lanes and the PCM path
+are still projected once, as below.
 
 PSG, OPLL, native rhythm, and PCM are projected once. PCM uses Makoto's existing
 256 KiB ADPCM-B path, including representative reuse where supported. For an
@@ -115,7 +124,7 @@ No detune is added and relative loudness still needs user listening checks.
 
 PSG-only sources additionally publish `psg_layered`: the native AY lanes stay exactly as in the base profiles,
 and the PSG tone voices are doubled by the FM additive projection
-(square spectrum) on both OPM and OPNA. Noise-only
+(square spectrum) on the FM layers. Noise-only
 intervals rest on the FM side and stay on the native AY; a hardware
 envelope shape is not reproduced by the doubling. Both facts are
 recorded as losses. The profiles require a PSG-only source: any

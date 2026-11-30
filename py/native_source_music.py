@@ -473,7 +473,7 @@ def _y8950(builder):
 
 def _ymf262(builder):
     offsets=[(ch//3)*8+(ch%3) for ch in range(9)]
-    pair_primaries=(0,3,6)
+    pair_primaries=(0,1,2)
     for device in list(builder.devices.values()):
         if device.chip!='ymf262':continue
         registers=[[0]*256 for _ in range(2)];known=[set() for _ in range(2)]
@@ -498,7 +498,7 @@ def _ymf262(builder):
                 # Chain order interleaves the pair: chain operators
                 # 1/2/3/4 are primary slot 0, secondary slot 0,
                 # primary slot 1, secondary slot 1.
-                owner=local if slot%2==0 else local+1
+                owner=local if slot%2==0 else local+3
                 return bank,offsets[owner]+3*(slot//2)
             return bank,offsets[local]+3*slot
         def operator(ch,slot,pairs):
@@ -517,7 +517,7 @@ def _ymf262(builder):
             if (bank,local) in pairs:
                 def cnt(l):
                     return registers[bank][0xc0+l]&1 if 0xc0+l in known[bank] else 0
-                return (1,2,3) if cnt(local)|(cnt(local+1)<<1)==3 else (3,)
+                return (1,2,3) if cnt(local)|(cnt(local+3)<<1)==3 else (3,)
             if 0xc0+local not in known[bank]:return (1,)
             return (0,1) if registers[bank][0xc0+local]&1 else (1,)
         def level(ch,pairs):
@@ -537,7 +537,7 @@ def _ymf262(builder):
                 return extract(registers[bank][register]) if register in known[bank] else None
             if count==4:
                 connection=chan_field(0xc0+local,lambda v:v&1)
-                second=chan_field(0xc0+local+1,lambda v:v&1)
+                second=chan_field(0xc0+local+3,lambda v:v&1)
                 connection=None if connection is None or second is None else connection|(second<<1)
             else:
                 connection=chan_field(0xc0+local,lambda v:v&1)
@@ -564,7 +564,7 @@ def _ymf262(builder):
             pairs=four_op_pairs()
             for ch in range(18):
                 b,local=divmod(ch,9)
-                if local in (1,4,7) and (b,local-1) in pairs:
+                if local in (3,4,5) and (b,local-3) in pairs:
                     finish(ch,c.sample);continue
                 enabled=bool(registers[b][0xb0+local]&32) and not (b==0 and local>=6 and new_rhythm&32)
                 if not enabled:finish(ch,c.sample);continue

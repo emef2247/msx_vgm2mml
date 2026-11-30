@@ -68,10 +68,11 @@ class Opl3ProfileTests(unittest.TestCase):
         unit=back.units[0]
         self.assertEqual((unit.section,unit.channel),('fm',0))
         self.assertAlmostEqual(unit.pitch_curve[0][1],440.0,delta=2.0)
-        # carrier TL is the parameter's own TL on this target:
-        # the source volume steps and the voice's level trim
-        # are not applied, so read the expectation from the
-        # table instead of pinning a calibration value here
+        # The lane's only volume step is its strongest, so it
+        # anchors the lane: the carrier lands exactly on the
+        # voice's own TL from the table.  The TL itself is a
+        # calibration value, so read it from the table instead
+        # of pinning it here.
         from musical_opl3_target import _table
         _doc, _table_by_id = _table()
         _trumpet = next(v for v in _table_by_id.values()
@@ -80,22 +81,50 @@ class Opl3ProfileTests(unittest.TestCase):
                          _trumpet['ops'][1]['tl'])
         voice=dict(next(v for v in back.voices
             if v.voice_id==unit.voice_curve[0][1]).parameters)
-        self.assertEqual(voice['feedback'], _trumpet['fb'])
+        self.assertEqual(voice['feedback'],_trumpet['fb'])
         self.assertEqual(len(back.percussion),1)
         self.assertEqual(back.percussion[0].instrument_family,'SD')
-        # the hit level projected through the rhythm law: the
-        # fitted level for the hit's attenuation, re-anchored by
-        # _RHYTHM_TL_SHIFT and the lane's _RHYTHM_TL_OFFSET; all
-        # three are calibration/law values in the code and data,
-        # so read them instead of pinning the result here
-        from musical_opl_target import rhythm_level
+        # The hit lands on the rhythm path's own level for the
+        # source level (fitted reference + re-anchor shift +
+        # lane offset).  Those are calibration values living in
+        # the target module, so compute the landing from them
+        # instead of pinning a number here.
         from musical_opl3_target import _RHYTHM_TL_OFFSET, _RHYTHM_TL_SHIFT
-        _att = performance.percussion[0].volume_curve[0][1]
-        _expected_rhythm = max(0, min(63, rhythm_level('SD', _att)
-                                      + _RHYTHM_TL_SHIFT['SD']
-                                      + _RHYTHM_TL_OFFSET))
-        self.assertEqual(back.percussion[0].volume_curve[0][1],
-                         _expected_rhythm)
+        from musical_opl_target import rhythm_level
+        src_level=performance.percussion[0].volume_curve[0][1]
+        expected=max(0,min(63,rhythm_level('SD',src_level)
+                           +_RHYTHM_TL_SHIFT['SD']+_RHYTHM_TL_OFFSET))
+        self.assertEqual(back.percussion[0].volume_curve[0][1],expected)
+
+    def test_opll_volume_steps_apply_relative_to_lane_anchor(self):
+        # Two notes on one lane, volume steps 1 then 3: the
+        # stronger step anchors the lane at the voice's own TL
+        # and the weaker step attenuates by 4 TL steps per
+        # volume step (8 here).  The anchor TL is read from
+        # the table; only the relative step is pinned.
+        body=b''.join((
+            opll(0x30,0x71),                 # instrument 7, volume 1
+            opll(0x10,0x22),opll(0x20,0x19), # 440 Hz gate on
+            b'\x62',
+            opll(0x20,0x09),                 # gate end
+            opll(0x30,0x73),                 # volume 3
+            opll(0x10,0x22),opll(0x20,0x19), # gate on again
+            b'\x62',
+            opll(0x20,0x09)))                # gate end
+        performance,folder=self.build(vgm(body,{0x10:3579545,0x5c:14318180}))
+        result=self.export(performance,folder+'/out')['opl3']
+        self.assertEqual(result['status'],'success',result.get('reason'))
+        back,_=self.build(open(result['path'],'rb').read())
+        units=sorted((u for u in back.units if u.section=='fm'),
+                     key=lambda u:u.start_sample)
+        self.assertEqual(len(units),2)
+        from musical_opl3_target import _table
+        _doc, _table_by_id = _table()
+        _trumpet = next(v for v in _table_by_id.values()
+                        if v['name'] == 'Trumpet')
+        anchor=_trumpet['ops'][1]['tl']
+        self.assertEqual(units[0].volume_curve[0][1],anchor)
+        self.assertEqual(units[1].volume_curve[0][1],anchor+8)
 
     def test_opll_shared_control_does_not_leak_into_opl3(self):
         # A source write to OPLL register 0x0F (a shared, non-musical
@@ -122,10 +151,10 @@ class Opl3ProfileTests(unittest.TestCase):
         body=b''.join((
             ymf262(0x05,0x01,1),ymf262(0x04,0x01,1),
             ymf262(0x20,0x01),ymf262(0x40,10),ymf262(0x60,0xf0),ymf262(0x80,0x00),
-            ymf262(0x21,0x02),ymf262(0x41,20),ymf262(0x61,0xf0),ymf262(0x81,0x00),
+            ymf262(0x28,0x02),ymf262(0x48,20),ymf262(0x68,0xf0),ymf262(0x88,0x00),
             ymf262(0x23,0x03),ymf262(0x43,30),ymf262(0x63,0xf0),ymf262(0x83,0x00),
-            ymf262(0x24,0x04),ymf262(0x44,5),ymf262(0x64,0xf0),ymf262(0x84,0x00),
-            ymf262(0xc0,0x30),ymf262(0xc1,0x30),
+            ymf262(0x2b,0x04),ymf262(0x4b,5),ymf262(0x6b,0xf0),ymf262(0x8b,0x00),
+            ymf262(0xc0,0x30),ymf262(0xc3,0x30),
             ymf262(0xa0,0x44),ymf262(0xb0,0x32),
             b'\x62',ymf262(0xb0,0x12)))
         performance,folder=self.build(vgm(body,{0x5c:14318180}))
@@ -138,7 +167,9 @@ class Opl3ProfileTests(unittest.TestCase):
             if v.voice_id==unit.voice_curve[0][1]).parameters)
         ops=[dict(o) for o in voice['operators']]
         self.assertEqual([o['multiple'] for o in ops],[1,2,3,4])
-        self.assertEqual(unit.volume_curve,((0,5),))
+        # The key-on pair is emitted 16 samples after its setup writes
+        # (the writer's OPL3 key-on wait, default 16).
+        self.assertEqual(unit.volume_curve,((16,5),))
 
     def test_opm_source_is_unavailable(self):
         body=b''.join((

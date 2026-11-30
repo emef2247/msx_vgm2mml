@@ -224,7 +224,12 @@ class _PsgState:
 class _SccState:
     NUM_CH = 5
 
-    def __init__(self):
+    def __init__(self, scc_i=False):
+        # scc_i selects the K052539 (SCC-I) waveform map: every
+        # channel owns its waveform RAM.  On the K051649 the
+        # waveform window at 0x60 and above is the RAM shared by
+        # channels 4 and 5.
+        self.scc_i = scc_i
         self._include_vgmticks = False
         self._vgmticks = None
         self._global_time = 0.0
@@ -242,8 +247,8 @@ class _SccState:
 
         # global registry of completed 32-byte waveforms (hex strings)
         self._wtbl_bytes_list: list[str] = []
-        # current accumulating waveform (list of 2-char hex strings)
-        self._cur_wtbl: list[str] = []
+        # current accumulating waveform per channel (2-char hex strings)
+        self._cur_wtbl: dict[int, list[str]] = {}
 
         self.log_buf = {ch: [] for ch in range(self.NUM_CH)}
         self.trace_buf: list[str] = []   # chronological (all channels)
@@ -267,17 +272,44 @@ class _SccState:
             return len(self._wtbl_bytes_list)
 
     def _new_wavetable(self, ch: int, data: int):
-        self._cur_wtbl = [format(data & 0xFF, '02x')]
+        self._cur_wtbl[ch] = [format(data & 0xFF, '02x')]
         self.wtb_offset[ch] = 0
 
-    def _append_wavetable(self, ch: int, data: int):
-        self._cur_wtbl.append(format(data & 0xFF, '02x'))
-        self.wtb_offset[ch] = len(self._cur_wtbl) - 1
-        if len(self._cur_wtbl) == 32:
-            key = ''.join(self._cur_wtbl)
-            if key not in self._wtbl_bytes_list:
-                self._wtbl_bytes_list.append(key)
-            self.wtbl_index[ch] = self._get_wtbl_index(key)
+    def _append_wavetable(self, ch: int, data: int, cell: int | None = None):
+        cur = self._cur_wtbl.setdefault(ch, [])
+        if len(cur) < 32:
+            cur.append(format(data & 0xFF, '02x'))
+            if len(cur) == 32:
+                key = ''.join(cur)
+                if key not in self._wtbl_bytes_list:
+                    self._wtbl_bytes_list.append(key)
+                self.wtbl_index[ch] = self._get_wtbl_index(key)
+        # Rows carry the true cell so downstream trackers place the
+        # byte correctly even when two windows alias one RAM.
+        self.wtb_offset[ch] = len(cur) - 1 if cell is None else cell
+
+    def write_wave(self, time_s: float, offset: int, value: int):
+        """Waveform RAM write (VGM ports 0/4); offset is the chip
+        waveform address 0x00-0x9F, not an MSX memory address."""
+        self._update_time(time_s)
+        if offset >= 160:
+            return
+        cell = offset & 31
+        if self.scc_i:
+            channels = (offset >> 5,)
+        elif offset < 0x60:
+            channels = (offset >> 5,)
+        else:
+            channels = (3, 4)   # K051649: channels 4/5 share this RAM
+        for ch in channels:
+            if cell == 0:
+                self._new_wavetable(ch, value)
+                self.wtb_last[ch] = value
+                self._log(ch, 'wtbNew')
+            else:
+                self._append_wavetable(ch, value, cell)
+                self.wtb_last[ch] = value
+                self._log(ch, 'wtbLast')
 
     # ── CSV row builder ─────────────────────────────────────────
     def _row(self, ch: int, type_: str) -> str:
@@ -814,7 +846,7 @@ def parse_vgm(vgm_path: str, output_dir: str | None = None, *,
 
     # ── Process data stream ──────────────────────────────────────
     psg  = _PsgState()
-    scc  = _SccState()
+    scc  = _SccState(scc_i=bool(header['scc_clock_raw'] & 0x80000000))
     opll = _OpllState()
     opm = _OpmTrace(raw, vgm_version)
     from vgm_timing import command_times
@@ -838,8 +870,15 @@ def parse_vgm(vgm_path: str, output_dir: str | None = None, *,
             opm.write(event_id, event, raw[pos], raw[pos + 1], int(cmd == 0xA4))
         elif cmd == 0xD2 and has_k051649:
             pp, aa, dd = raw[pos:pos + 3]
-            base = {0: 0x9800, 1: 0x9880, 2: 0x988A, 3: 0x988F}.get(pp, 0x9800)
-            scc.write_scc(global_time, base + aa, dd)
+            port = pp & 0x7F
+            if port in (0, 4):
+                # Waveform RAM: the register byte is the chip wave
+                # address (0x00-0x9F), not an MSX memory offset.
+                scc.write_wave(global_time, aa, dd)
+            elif port in (1, 2, 3):
+                base = {1: 0x9880, 2: 0x988A, 3: 0x988F}[port]
+                scc.write_scc(global_time, base + aa, dd)
+            # Port 5 is the test register: no musical state.
 
     # ── Write CSVs ───────────────────────────────────────────────
     base_name = os.path.splitext(os.path.basename(vgm_path))[0]

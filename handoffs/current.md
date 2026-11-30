@@ -1,3 +1,62 @@
+# SCCv2 rename and renderer setup script (2026-11-26, later)
+
+At the owner's direction the parametric SCC route is now its own named
+option, SCCv2, separate from the additive SCC route (unchanged).
+--scc-v2 is the flag (--scc-fm-parametric remains a hidden alias);
+py/scc_parametric.py is now py/scc_v2.py (project_scc_opl3_v2 /
+project_scc_fm_v2); plan keys, loss keys and write reasons say scc_v2 /
+SCCv2. Renderer environment variables are MSX_SCCV2_NUKED_RENDER /
+MSX_SCCV2_IKAOPM_SIM / MSX_SCCV2_VGM2WAV, with the MSX_SCCFM_*
+spellings accepted as legacy aliases. Everything in the section below
+stands.
+
+tools/scc_v2/setup_renderers.sh installs the three renderers into one
+prefix (default ~/scc_v2_renderers): clones and builds IKAOPM-verilator
+(RTL fetched via its create_rtl_dir.sh), builds only libvgm's vgm2wav
+target with the ALSA/PulseAudio drivers off (BUILD_LIBAUDIO=OFF breaks
+the player library vgm2wav links against), and compiles the bundled
+render_nuked.c against the libvgm tree's Nuked core. Verified end to
+end from an empty prefix on this VM, including smoke renders.
+
+Rename verification: SALAMD01 projector rows are byte-identical to the
+pre-rename integration (OPL3 39790 rows, OPNA 41160 rows); the focused
+variant tests show only the same 3 pre-existing failures as the base
+branch.
+
+# SCC-to-FM parametric projection (2026-11-26)
+
+New opt-in `--scc-fm-parametric` for --vgm-variants, on branch
+claude/scc-fm-parametric (stacked on claude/rename-psgscc-to-scc).
+py/scc_parametric.py ports the standalone experiment into the conversion
+path, standard library only: each SCC waveform's harmonics are fit to a
+4-op patch by render comparison (Nuked for OPL3, IKAOPM RTL for OPM,
+ymfm for OPNA), and the software-envelope trajectory of one representative
+note per waveform is fit to the target EG. Default off; existing routes
+unchanged. Applies to opl3, sfg01, makoto and the FM layers of layered /
+scc_layered. msxaudio has no SCC projection and stays unavailable for SCC
+sources. Renderer paths resolve via MSX_SCCFM_NUKED_RENDER /
+MSX_SCCFM_IKAOPM_SIM / MSX_SCCFM_VGM2WAV, falling back to this VM's
+development paths; a missing renderer makes only that profile/layer
+unavailable with a reason. Fits are cached per (target, source sha)
+within one export. The OPL3 route emits its own pair-enable and
+waveform-select-enable rows; placements are suppressed so no 2-op extras
+are added.
+
+SALAMD01 verification (this VM): export succeeds for opl3 / sfg01 /
+makoto / layered / scc_layered in ~23 min (OPM RTL fits dominate).
+Key-on register snapshots against the experiment VGMs: OPL3 identical
+at all 1372 key-ons; OPM identical except waveform B D1R (representative
+selection is generalized from the experiment and the integrated EG
+scores better on its own representative); OPNA identical except
+waveform B D2R by one step and pitch block/fnum normalization (sounding
+pitch matches; variant clock 8 MHz vs the experiment's 7987200).
+The 3 failures in the focused variant test modules are pre-existing on
+the base branch (verified by stash). No listening claim.
+
+Next allowed action: owner converts with --vgm-variants
+--scc-fm-parametric and listens. Do not make the flag a default or
+change the representative-selection rule without owner direction.
+
 # OPM + MSM6258 musical cartridge variants (2026-11-09)
 
 Implemented target checkpoint e4d6cfa and source connection 9d308fd on

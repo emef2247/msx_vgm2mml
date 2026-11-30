@@ -76,9 +76,73 @@ def _volume_offsets(volume_offsets):
     return {**DEFAULT_VOLUME_OFFSETS, **(volume_offsets or {})}
 
 
-def _write(performance, rows, prefix, path):
+def _write(performance, rows, prefix, path, *, opl3_keyon_wait=16):
     from native_imports.vgm_timing import command_times
     rows=sorted(rows,key=lambda row:(row['sample'],row.get('order',0)))
+    # OPL3 F-number writes are load-bearing as A0/B0 pairs on real
+    # hardware: when a channel's B0 is written, its A0 partner at the
+    # same sample must reach the chip even when the value repeats the
+    # previous note, or the channel can sound at a stale pitch (the
+    # failure eseopl3patcher's A0/B0 alignment addresses).  Protect
+    # every A0 row that stands next to a same-sample B0 row for its
+    # channel (either side: A->B at key-on, B->A at key-off) from the
+    # state dedup below.
+    protected=set();last_ab={};pending_b={};pair_partner={}
+    for index,row in enumerate(rows):
+        command=row['command']
+        if command[0] not in (0x5e,0x5f):continue
+        reg=command[1]
+        if 0xa0<=reg<=0xa8:
+            chan=(command[0],reg-0xa0)
+            prev_b=pending_b.pop(chan,None)
+            if prev_b is not None and rows[prev_b]['sample']==row['sample']:
+                protected.add(index)
+            last_ab[chan]=(index,row['sample'])
+        elif 0xb0<=reg<=0xb8:
+            chan=(command[0],reg-0xb0)
+            prev=last_ab.get(chan)
+            if prev is not None and prev[1]==row['sample']:
+                protected.add(prev[0]);pair_partner[index]=prev[0]
+            last_ab[chan]=(index,row['sample']);pending_b[chan]=index
+    # OPL3 key-on timing care, following eseopl3patcher's discipline:
+    # a key-on's A0/B0 pair is emitted opl3_keyon_wait samples after
+    # the note's own setup writes, and a key-on that would follow the
+    # same channel's key-off by less than that is delayed until the
+    # off->on interval reaches it.  Only the pair moves; no other
+    # write is retimed, and the pair never crosses the channel's next
+    # B0 write or the end of the performance.
+    eff={}
+    if opl3_keyon_wait>0:
+        following={};next_b0={}
+        for index in range(len(rows)-1,-1,-1):
+            command=rows[index]['command']
+            if command[0] in (0x5e,0x5f) and 0xb0<=command[1]<=0xb8:
+                chan=(command[0],command[1]-0xb0)
+                following[index]=next_b0.get(chan);next_b0[chan]=rows[index]['sample']
+        key_state={};last_off={}
+        for index,row in enumerate(rows):
+            command=row['command']
+            if command[0] not in (0x5e,0x5f):continue
+            reg=command[1]
+            if not 0xb0<=reg<=0xb8:continue
+            chan=(command[0],reg-0xb0);on=bool(command[2]&0x20)
+            if on and not key_state.get(chan,False):
+                target=row['sample']+opl3_keyon_wait
+                if chan in last_off:
+                    target=max(target,last_off[chan]+opl3_keyon_wait)
+                nxt=following.get(index)
+                if nxt is not None:target=min(target,nxt)
+                target=min(target,performance.end_sample)
+                if target>row['sample']:
+                    eff[index]=target
+                    partner=pair_partner.get(index)
+                    if partner is not None:eff[partner]=target
+            if on!=key_state.get(chan,False):
+                key_state[chan]=on
+                if not on:last_off[chan]=row['sample']
+    emission=sorted(range(len(rows)),
+        key=lambda i:(eff.get(i,rows[i]['sample']),rows[i]['sample'],
+                      rows[i].get('order',0),i))
     header=bytearray(256);header[:4]=b'Vgm '
     body=bytearray(prefix);cursor=0;loop_address=None
     loop=performance.song_loop_sample
@@ -96,8 +160,9 @@ def _write(performance, rows, prefix, path):
             cache.clear()
         wait(sample-cursor);cursor=sample
     cache={}
-    for index,row in enumerate(rows):
-        advance(row['sample'])
+    for index in emission:
+        row=rows[index]
+        advance(eff.get(index,row['sample']))
         row['write_id']=index;row['target_address']=256+len(body)
         command=row['command']
         if command[0]==0x67:
@@ -115,7 +180,7 @@ def _write(performance, rows, prefix, path):
             or command[0] in (0x5c,0xac) and 0x20<=reg<=0xc8
             or command[0] in (0x5e,0x5f) and 0x20<=reg<=0xf5)
         key=(command[0],reg)
-        row['emitted']=not (state_only and cache.get(key)==command[2])
+        row['emitted']=index in protected or not (state_only and cache.get(key)==command[2])
         if row['emitted']:
             body.extend(command);cache[key]=command[2]
     if any(row['command'][0]==0xac for row in rows):
@@ -182,26 +247,63 @@ def _split_pcm_assets(performance, lane_count):
 
 
 def _project_fm_layer(performance, chip, clock, *, force, include_psg=False,
-                      soundcore_levels=False, melody_tl_offset=0):
+                      soundcore_levels=False, melody_tl_offset=0,
+                      scc_v2=False, huc6280_v2=False):
     from musical_fm_target import project_fm
     fm, losses, allocation = project_fm(performance, chip, clock, force=force)
     from opll_fm_target import project_opll_fm
     opll_rows, opll_losses, opll_allocation = project_opll_fm(
         performance, chip, clock, reserved=set(allocation.values()), force=force,
         soundcore_levels=soundcore_levels, melody_tl_offset=melody_tl_offset)
-    wave, wave_losses, wave_allocation = project_waves(performance, chip, clock,
-        set(allocation.values()) | set(opll_allocation.values()), force=True,
-        include_psg=include_psg)
-    if wave_losses.get('wave_channel_capacity_units_omitted') and not force:
-        raise ValueError('Waveform voices exceed cartridge FM capacity (use --force for explicit omission)')
+    reserved = set(allocation.values()) | set(opll_allocation.values())
+    rows = fm + opll_rows
     losses = Counter(losses)
     losses.update(opll_losses)
+    plan_extra = {}
+    wave_chips = None
+    excluded = set()
+    by_id = {d.device_id: d.chip for d in performance.devices}
+    if scc_v2 and any(by_id[u.device_id] == 'scc' for u in performance.units):
+        # The SCCv2 route takes the SCC lanes; the wave
+        # projection keeps the remaining waveform sources.
+        from scc_v2 import project_scc_fm_v2
+        p_rows, p_losses, p_allocation, p_plan = project_scc_fm_v2(
+            performance, chip, clock, reserved, force=force)
+        if p_losses.get('scc_v2_lanes_omitted_capacity') and not force:
+            raise ValueError('SCC lanes exceed cartridge FM capacity (use --force for explicit omission)')
+        rows += p_rows
+        losses.update(p_losses)
+        reserved |= set(p_allocation.values())
+        plan_extra['scc_v2'] = p_plan
+        excluded.add('scc')
+    if huc6280_v2 and any(by_id[u.device_id] == 'huc6280' for u in performance.units):
+        # The HuC6280v2 route takes the HuC6280 wave lanes; the
+        # wave projection keeps the remaining waveform sources.
+        from huc6280_v2 import project_huc6280_fm_v2
+        p_rows, p_losses, p_allocation, p_plan = project_huc6280_fm_v2(
+            performance, chip, clock, reserved, force=force)
+        if p_losses.get('huc6280_v2_lanes_omitted_capacity') and not force:
+            raise ValueError('HuC6280 lanes exceed cartridge FM capacity (use --force for explicit omission)')
+        rows += p_rows
+        losses.update(p_losses)
+        reserved |= set(p_allocation.values())
+        plan_extra['huc6280_v2'] = p_plan
+        excluded.add('huc6280')
+    if excluded:
+        base_chips = ('scc', 'huc6280', 'nesapu', 'psg') if include_psg else ('scc', 'huc6280', 'nesapu')
+        wave_chips = tuple(c for c in base_chips if c not in excluded)
+    wave, wave_losses, wave_allocation = project_waves(performance, chip, clock,
+        reserved, force=True, include_psg=include_psg, chips=wave_chips)
+    if wave_losses.get('wave_channel_capacity_units_omitted') and not force:
+        raise ValueError('Waveform voices exceed cartridge FM capacity (use --force for explicit omission)')
     losses.update(wave_losses)
-    return fm + opll_rows + wave, losses, dict(clock_hz=clock,
+    plan = dict(clock_hz=clock,
         fm_allocation={str(k): v for k, v in allocation.items()},
         opll_allocation={str(k): v for k, v in opll_allocation.items()},
         waveform_allocation={str(k): v for k, v in wave_allocation.items()},
         losses=dict(losses))
+    plan.update(plan_extra)
+    return rows + wave, losses, plan
 
 
 def _project_msxaudio(performance, *, force=False, dcsg_gain=.25,
@@ -287,22 +389,26 @@ def _project_msxaudio(performance, *, force=False, dcsg_gain=.25,
 
 
 def _project_opl3(performance, *, force=False, dcsg_gain=.25,
-                  pcm_auxiliary=None):
+                  pcm_auxiliary=None, scc_v2=False, huc6280_v2=False):
     """OPL3 profile: the YMF262 is the primary target.
 
     OPLL voices project through the commercially observed
     conversion table, Y8950 sources re-emit on the OPL3's OPL
     banks and YMF262 sources re-emit natively (4-op pairs
-    included).  The chip has no PCM unit, and the 4-op FM
-    projection is not established yet; sources needing it make
-    the profile unavailable.  NES APU / FDS and HuC6280 waveform
-    voices project through the established four-harmonic wave
-    projection (the opl3 arm of musical_wave_target), as on the
-    OPM / OPNA bases; lanes beyond the channel budget are an
-    explicit omission under --force only.
+    included).  The chip has no PCM unit.  Waveform voices
+    (SCC, NES APU / FDS, HuC6280) project through the established
+    four-harmonic wave projection (the opl3 arm of
+    musical_wave_target), the same additive algorithm as on the
+    OPM / OPNA bases: one operator per spectrum partial, four
+    2-op channels per voice.  (An earlier route fitted each SCC
+    waveform to a 4-op FM unit plus extra carriers; its coarse
+    candidate family left per-harmonic errors of tens of dB on
+    the chip, so the owner directed the OPL3 SCC route back to
+    the additive algorithm, 2026-11-28.)  Lanes beyond the
+    channel budget are an explicit omission under --force only.
     """
     from musical_opl3_target import project_opl3_fm
-    allowed={'opll','y8950','ymf262','psg','dcsg','nesapu','huc6280','segapcm'}
+    allowed={'opll','y8950','ymf262','psg','dcsg','nesapu','huc6280','segapcm','scc'}
     # The gate counts sounding devices only: a device that never
     # sounds (an msxplay.com export lists every device) must not
     # fail the profile; a sounding unsupported chip still does.
@@ -315,21 +421,47 @@ def _project_opl3(performance, *, force=False, dcsg_gain=.25,
     rows=[];losses=Counter();plan={}
     fm_rows,fm_losses,allocation=project_opl3_fm(performance,force=force)
     rows.extend(fm_rows);losses.update(fm_losses)
-    wave_chips={'nesapu','huc6280'}&present
+    scc_used=set(allocation.values())
+    if scc_v2 and 'scc' in present:
+        # The SCCv2 route replaces the SCC base voice wholesale
+        # with fitted 4-op voices and has no extras stage.  The
+        # default route projects SCC through the wave projection
+        # below, like every other waveform source.
+        from scc_v2 import project_scc_opl3_v2 as scc_base
+        scc_rows,scc_losses,scc_placements,scc_used,scc_plan=scc_base(
+            performance,scc_used,force=force)
+        if (scc_losses.get('scc_opl3_lanes_omitted_capacity') or
+                scc_losses.get('scc_v2_lanes_omitted_capacity')) and not force:
+            raise ValueError('SCC lanes exceed OPL3 4-op pair capacity (use --force for explicit omission)')
+        rows.extend(scc_rows);losses.update(scc_losses);plan.update(scc_plan)
+    if huc6280_v2 and 'huc6280' in present:
+        # The HuC6280v2 route takes the HuC6280 wave lanes as
+        # fitted 4-op voices; the wave projection below keeps the
+        # remaining waveform sources.
+        from huc6280_v2 import project_huc6280_opl3_v2
+        huc_rows,huc_losses,_,scc_used,huc_plan=project_huc6280_opl3_v2(
+            performance,scc_used,force=force)
+        if huc_losses.get('huc6280_v2_lanes_omitted_capacity') and not force:
+            raise ValueError('HuC6280 lanes exceed OPL3 4-op pair capacity (use --force for explicit omission)')
+        rows.extend(huc_rows);losses.update(huc_losses);plan.update(huc_plan)
+    wave_chips={'nesapu','huc6280','scc'}&present
+    if huc6280_v2:wave_chips.discard('huc6280')
+    if scc_v2:wave_chips.discard('scc')
     if wave_chips:
-        # Waveform sources (NES APU / FDS, HuC6280) project through
-        # the four-harmonic wave projection, as on the OPM / OPNA
-        # bases.  A waveform lane has no native fallback here, so
-        # exceeding the budget is an explicit omission under
-        # --force only.
+        # Waveform sources (SCC, NES APU / FDS, HuC6280) project
+        # through the four-harmonic wave projection, as on the
+        # OPM / OPNA bases.  A waveform lane has no native
+        # fallback here, so exceeding the budget is an explicit
+        # omission under --force only.
         from musical_wave_target import project_waves
         wave_rows,wave_losses,wave_allocation=project_waves(performance,'opl3',14318180,
-            reserved=set(allocation.values()),force=True,
+            reserved=scc_used,force=True,
             chips=tuple(sorted(wave_chips)))
         if wave_losses.get('wave_channel_capacity_units_omitted') and not force:
             raise ValueError('Waveform voices exceed OPL3 FM capacity (use --force for explicit omission)')
         rows.extend(wave_rows);losses.update(wave_losses)
         plan['waveform_allocation']={str(k):v for k,v in wave_allocation.items()}
+        scc_used|={base+k for base in wave_allocation.values() for k in range(2)}
     opll_device=next((d.device_id for d in performance.devices if d.chip=='opll'),None)
     aux,aux_losses=project_psg_opll(performance,dcsg_gain=dcsg_gain,
         opna=False,force=True,opll_fm_device=opll_device)
@@ -351,11 +483,144 @@ def _project_opl3(performance, *, force=False, dcsg_gain=.25,
     if not rows:raise ValueError('No mapped musical operations in source')
     plan['fm_allocation']={str(k):v for k,v in allocation.items()}
     if pcm_stats:plan['pcm']=pcm_stats
-    return rows,prefix,dict(losses),plan
+    return _merge_pair_enable(rows),prefix,dict(losses),plan
+
+
+def _merge_pair_enable(rows):
+    """Combine every 0x104 setup write into one with OR'd masks.
+
+    The FM projection and the SCCv2 4-op route each emit the
+    four-op pair enable for the pairs they own; the register holds
+    one mask, so the writes must merge instead of overwriting.
+    """
+    mask=0;target=None;kept=[]
+    for row in rows:
+        cmd=row['command']
+        if row['order']==-2 and len(cmd)==3 and cmd[0]==0x5f and cmd[1]==0x04:
+            mask|=cmd[2]
+            if target is None:
+                target=row;kept.append(row)
+            continue
+        kept.append(row)
+    if target is not None:
+        target['command']=bytes((0x5f,0x04,mask))
+    return kept
+
+
+def _sounding_chips(performance):
+    by_id={d.device_id:d.chip for d in performance.devices}
+    present={by_id[u.device_id] for u in performance.units}
+    present|={by_id[e.device_id] for e in performance.percussion}
+    present|={p.chip for p in performance.pcm_packets}
+    return present
+
+
+def _project_opl3_layer(performance, *, force=False, include_psg=False,
+                        scc_v2=False, huc6280_v2=False):
+    """The OPL3 FM projection as one layer of the layered stack.
+
+    Mirrors the FM and waveform parts of the opl3 base profile
+    (see _project_opl3) without its PSG/OPLL auxiliary lanes or
+    PCM handling, which the layered profile projects once.  The
+    gate is the base profile's: a sounding chip with no OPL3
+    projection raises, and the layered caller records the layer
+    as unavailable instead of failing the whole profile.
+    """
+    from musical_opl3_target import project_opl3_fm
+    allowed={'opll','y8950','ymf262','psg','dcsg','nesapu','huc6280','segapcm','scc'}
+    present=_sounding_chips(performance)
+    bad=sorted(present-allowed)
+    if bad:raise ValueError('opl3 layer has no projection for '+', '.join(bad))
+    rows=[];losses=Counter();plan_extra={}
+    fm_rows,fm_losses,allocation=project_opl3_fm(performance,force=force)
+    rows.extend(fm_rows);losses.update(fm_losses)
+    scc_used=set(allocation.values())
+    if scc_v2 and 'scc' in present:
+        # The SCCv2 route replaces the SCC lanes with fitted 4-op
+        # voices, as in the base profile.  The default route
+        # projects SCC through the wave projection below, like
+        # every other waveform source: the base profile was
+        # switched to the additive algorithm on 2026-11-28, and
+        # this layer now matches it (it previously kept the
+        # fitted 4-op base by default).
+        from scc_v2 import project_scc_opl3_v2
+        scc_rows,scc_losses,_,scc_used,scc_plan=project_scc_opl3_v2(
+            performance,scc_used,force=force)
+        if (scc_losses.get('scc_opl3_lanes_omitted_capacity') or
+                scc_losses.get('scc_v2_lanes_omitted_capacity')) and not force:
+            raise ValueError('SCC lanes exceed OPL3 4-op pair capacity (use --force for explicit omission)')
+        rows.extend(scc_rows);losses.update(scc_losses);plan_extra.update(scc_plan)
+    if huc6280_v2 and 'huc6280' in present:
+        from huc6280_v2 import project_huc6280_opl3_v2
+        huc_rows,huc_losses,_,scc_used,huc_plan=project_huc6280_opl3_v2(
+            performance,scc_used,force=force)
+        if huc_losses.get('huc6280_v2_lanes_omitted_capacity') and not force:
+            raise ValueError('HuC6280 lanes exceed OPL3 4-op pair capacity (use --force for explicit omission)')
+        rows.extend(huc_rows);losses.update(huc_losses);plan_extra.update(huc_plan)
+    wave_allocation={}
+    wave_chips={'nesapu','huc6280','scc'}&present
+    if huc6280_v2:wave_chips.discard('huc6280')
+    if scc_v2:wave_chips.discard('scc')
+    if include_psg and 'psg' in present:wave_chips.add('psg')
+    if wave_chips:
+        wave_rows,wave_losses,wave_allocation=project_waves(performance,'opl3',14318180,
+            reserved=scc_used,force=True,
+            chips=tuple(sorted(wave_chips)))
+        if wave_losses.get('wave_channel_capacity_units_omitted') and not force:
+            raise ValueError('Waveform voices exceed OPL3 FM capacity (use --force for explicit omission)')
+        rows.extend(wave_rows);losses.update(wave_losses)
+        scc_used|={base+k for base in wave_allocation.values() for k in range(2)}
+    if not any(row['order']!=-2 for row in rows):
+        # Nothing projects to this layer; drop the OPL3 mode
+        # setup rows the FM projection emits unconditionally.
+        rows=[]
+    plan=dict(clock_hz=14318180,
+        fm_allocation={str(k):v for k,v in allocation.items()},
+        waveform_allocation={str(k):v for k,v in wave_allocation.items()},
+        losses=dict(losses))
+    plan.update(plan_extra)
+    return _merge_pair_enable(rows),losses,plan
+
+
+def _project_y8950_layer(performance, *, force=False, include_psg=False):
+    """The MSX-AUDIO (Y8950) FM projection as one layered layer.
+
+    Mirrors the FM and waveform parts of the msxaudio base
+    profile (see _project_msxaudio) without its PSG/OPLL
+    auxiliary lanes or Delta-T handling, which the layered
+    profile projects once.  The gate is the base profile's: a
+    sounding chip with no Y8950 projection raises, and the
+    layered caller records the layer as unavailable instead of
+    failing the whole profile.
+    """
+    from musical_opl_target import project_opl_fm
+    allowed={'y8950','opll','psg','dcsg','msm6258','nesapu','huc6280','segapcm'}
+    present=_sounding_chips(performance)
+    bad=sorted(present-allowed)
+    if bad:raise ValueError('y8950 layer has no projection for '+', '.join(bad))
+    rows=[];losses=Counter()
+    fm_rows,fm_losses,allocation=project_opl_fm(performance,force=force)
+    rows.extend(fm_rows);losses.update(fm_losses)
+    wave_allocation={}
+    wave_chips={'nesapu','huc6280'}&present
+    if include_psg and 'psg' in present:wave_chips.add('psg')
+    if wave_chips:
+        wave_rows,wave_losses,wave_allocation=project_waves(performance,'y8950',3579545,
+            reserved=set(allocation.values()),force=True,
+            chips=tuple(sorted(wave_chips)))
+        if wave_losses.get('wave_channel_capacity_units_omitted') and not force:
+            raise ValueError('Waveform voices exceed Y8950 FM capacity (use --force for explicit omission)')
+        rows.extend(wave_rows);losses.update(wave_losses)
+    plan=dict(clock_hz=3579545,
+        fm_allocation={str(k):v for k,v in allocation.items()},
+        waveform_allocation={str(k):v for k,v in wave_allocation.items()},
+        losses=dict(losses))
+    return rows,losses,plan
 
 
 def project_variant(performance, profile, *, force=False, dcsg_gain=.25, opna_law=False,
-                    soundcore_levels=False, volume_offsets=None):
+                    soundcore_levels=False, volume_offsets=None, scc_v2=False,
+                    huc6280_v2=False):
     offsets = _volume_offsets(volume_offsets)
     from musical_pcm_target import project_pcm
     if profile not in PROFILES:raise ValueError('Unknown cartridge profile')
@@ -380,7 +645,8 @@ def project_variant(performance, profile, *, force=False, dcsg_gain=.25, opna_la
             dual_pcm=profile=='msxaudio_msxaudio')
     if profile=='opl3':
         return _project_opl3(performance,force=force,dcsg_gain=dcsg_gain,
-            pcm_auxiliary=opl3_pcm_auxiliary)
+            pcm_auxiliary=opl3_pcm_auxiliary,scc_v2=scc_v2,
+            huc6280_v2=huc6280_v2)
     chip='opna' if profile in ('makoto','makoto_msxaudio','makoto_msxaudio_msxaudio','misato','misato_msxaudio') else 'opm'
     clock=8000000 if chip=='opna' else 3579545
     # Misato is the Makoto composition on the OPN3 cartridge, which
@@ -441,9 +707,31 @@ def project_variant(performance, profile, *, force=False, dcsg_gain=.25, opna_la
     for target_chip,target_clock in targets:
         fm,fm_losses,layer_plan=_project_fm_layer(fm_performance,target_chip,target_clock,force=force,
             include_psg=real_psg,soundcore_levels=soundcore_levels,
-            melody_tl_offset=offsets[target_chip+'_melody'])
+            melody_tl_offset=offsets[target_chip+'_melody'],
+            scc_v2=scc_v2,huc6280_v2=huc6280_v2)
         rows.extend(fm);losses.update(fm_losses)
         fm_layers[target_chip]=layer_plan
+    if profile=='layered':
+        # Layered stacks every FM projection of the source, not
+        # only the OPM/OPNA pair (owner, 2026-11-25): the OPL3 and
+        # MSX-AUDIO projections join as further layers for the
+        # sources their base profiles support.  A layer whose gate
+        # or capacity does not admit the source is recorded in
+        # fm_layers with its reason instead of failing the whole
+        # profile; the OPM/OPNA core layers are unchanged.
+        for layer_name,layer_fn,layer_clock in (
+                ('opl3',_project_opl3_layer,14318180),
+                ('y8950',_project_y8950_layer,3579545)):
+            try:
+                layer_rows,layer_losses,layer_plan=layer_fn(fm_performance,
+                    force=force,include_psg=real_psg,
+                    **({'scc_v2':scc_v2,'huc6280_v2':huc6280_v2} if layer_name=='opl3' else {}))
+            except ValueError as error:
+                fm_layers[layer_name]=dict(clock_hz=layer_clock,
+                    unavailable=str(error))
+                continue
+            rows.extend(layer_rows);losses.update(layer_losses)
+            fm_layers[layer_name]=layer_plan
     opll_fm_device=next((d.device_id for d in performance.devices if d.chip=='opll' and
         any(u.device_id==d.device_id and u.section=='fm' for u in performance.units)),None)
     # Layered stacks every FM source (owner, 2026-11-14): when the
@@ -581,7 +869,8 @@ def project_variant(performance, profile, *, force=False, dcsg_gain=.25, opna_la
 
 
 def export_variants(performance, outdir, stem, *, force=False, dcsg_gain=.25, opna_law=False,
-                    soundcore_levels=False, volume_offsets=None):
+                    soundcore_levels=False, volume_offsets=None, scc_v2=False,
+                    huc6280_v2=False, write_writes_csv=True, opl3_keyon_wait=16):
     root=Path(outdir);root.mkdir(parents=True,exist_ok=True);results={}
     for profile in PROFILES:
         folder=root/variant_folder(profile);folder.mkdir(parents=True,exist_ok=True)
@@ -598,14 +887,21 @@ def export_variants(performance, outdir, stem, *, force=False, dcsg_gain=.25, op
             rows,prefix,losses,plan=project_variant(performance,profile,force=force,
                 dcsg_gain=dcsg_gain,opna_law=opna_law,
                 soundcore_levels=soundcore_levels,
-                volume_offsets=volume_offsets)
-            rows=_write(performance,rows,prefix,path)
-            with (folder/(stem+'.writes.csv')).open('w',newline='',encoding='utf-8') as stream:
-                fields=['write_id','sample','order','device_id','unit_id','source_indices','reason','command_hex','target_address','emitted']
-                writer=csv.DictWriter(stream,fieldnames=fields);writer.writeheader()
-                for row in rows:
-                    writer.writerow({k:(row['command'].hex() if k=='command_hex' else
-                        json.dumps(row.get(k)) if k=='source_indices' else row.get(k,'')) for k in fields})
+                volume_offsets=volume_offsets,
+                scc_v2=scc_v2,huc6280_v2=huc6280_v2)
+            rows=_write(performance,rows,prefix,path,
+                opl3_keyon_wait=opl3_keyon_wait)
+            # The per-write evidence CSV is diagnostics: callers that
+            # discard the diagnostics tree pass write_writes_csv=False,
+            # because for row-heavy songs the dump dwarfs the conversion
+            # itself (SALAMD01: ~2.4 GB for the sfg01 profile alone).
+            if write_writes_csv:
+                with (folder/(stem+'.writes.csv')).open('w',newline='',encoding='utf-8') as stream:
+                    fields=['write_id','sample','order','device_id','unit_id','source_indices','reason','command_hex','target_address','emitted']
+                    writer=csv.DictWriter(stream,fieldnames=fields);writer.writeheader()
+                    for row in rows:
+                        writer.writerow({k:(row['command'].hex() if k=='command_hex' else
+                            json.dumps(row.get(k)) if k=='source_indices' else row.get(k,'')) for k in fields})
             result.update(status='success',path=str(path),writes=sum(r['emitted'] for r in rows),planned_writes=len(rows),losses=losses,plan=plan,
                 song_loop_sample=performance.song_loop_sample)
             parent=PROFILE_PARENTS.get(profile)
