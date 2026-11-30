@@ -9,8 +9,11 @@ make_presets.py from opll_presets.json; the same frame custom
 patches use) with the carrier TL as written in the parameters
 themselves: this chip has no built-in presets, so a reproduced
 preset is a custom voice whose level is its own parameter --
-the fitted set carries 0 (full level) for every preset, and
-the source performance's volume steps are not applied.
+the fitted set carries 0 (full level) for every preset.  The
+source performance's volume steps apply relative to each
+lane's strongest step, which plays at the parameter's own TL;
+weaker steps attenuate by four TL steps per volume step, as
+on the OPM route.
 Users remain free to edit TL afterwards.  OPLL
 percussion projects to the bank-0 rhythm unit with a kit
 established by our own parameter sweep and listening checks
@@ -232,7 +235,7 @@ def project_opl3_fm(performance, *, force=False):
                          (op[0] << 7) | (op[1] << 6) | (op[2] << 5) | (op[3] << 4) | op[4],
                          'OPL3 voice operator flags')
                     emit(unit, sample, -0.5, owner, 0x40 + off,
-                         (op[5] << 6) | tl_of(row, slot, op, level),
+                         (op[5] << 6) | tl_of(unit, row, slot, op, level),
                          'OPL3 voice operator level')
                     emit(unit, sample, -0.5, owner, 0x60 + off, (op[7] << 4) | op[8],
                          'OPL3 voice operator attack/decay')
@@ -302,7 +305,7 @@ def project_opl3_fm(performance, *, force=False):
         return (p['feedback'] or 0, ops, p['connection'] or 0,
                 1 if left is None else left, 1 if right is None else right)
 
-    def tl_native(row, slot, op, level):
+    def tl_native(unit, row, slot, op, level):
         base = op[6] or 0
         if slot in carriers_of(row):
             level = 0 if level is None else max(0, min(63, int(level)))
@@ -351,25 +354,52 @@ def project_opl3_fm(performance, *, force=False):
             resolved[voice_id] = result
             return result
 
-        # Owner's decision (2026-11-24): an OPLL voice's level
-        # on this target is the parameter's own carrier TL --
-        # the fitted table carries 0 for every preset, and a
-        # custom patch carries its own value.  The performance
-        # attenuation (source VOL steps x 4) and the table's
-        # level_trim_tl are not applied: with them, preset
-        # voices sat far below the custom patch and the rhythm
-        # on real hardware.  The source's volume steps
-        # therefore do not change note volume on this target.
-        def tl_opll(row, slot, op, level):
+        # Owner's law (2026-11-24, revised 2026-11-30): an OPLL
+        # voice's level on this target is anchored on the
+        # parameter's own carrier TL -- the fitted table carries
+        # 0 for every preset, a custom patch carries its own
+        # value, and the table's level_trim_tl is not applied.
+        # The 2026-11-24 form applied no source attenuation at
+        # all; the owner's listening then found fast repeated
+        # figures harsh on this target (the NIWATRIS guitar
+        # passage, 2026-11-30): every re-attack landed at full
+        # level because the source's accent steps were gone.
+        # The revision keeps the anchor and restores the steps
+        # relative to it: each lane's strongest volume step
+        # plays at the parameter's own TL, and weaker steps
+        # attenuate by the source attenuation x4, as on the
+        # OPM route.  Only carrier slots take the attenuation;
+        # modulator levels are the voice's own, so timbre does
+        # not move with volume.
+        opll_units = [u for u in performance.units
+                      if u.device_id == device.device_id and u.section == 'fm']
+        lane_anchor = {}
+        for u in opll_units:
+            key = (u.device_id, u.channel)
+            for _at_s, lv in u.volume_curve:
+                if lv is not None:
+                    lane_anchor[key] = min(lv, lane_anchor.get(key, lv))
+
+        def _att(unit, level):
+            if level is None:
+                return 0
+            anchor = lane_anchor.get((unit.device_id, unit.channel), 0)
+            return 4 * max(0, int(level) - anchor)
+
+        def tl_opll(unit, row, slot, op, level):
+            if slot in carriers_of(row):
+                return min(63, op[6] + _att(unit, level))
             return op[6]
 
         def carrier_opll(unit, sample, ch, row, level, emit):
-            emit(unit, sample, -0.5, ch, 0x40 + _OFFSETS[ch % 9] + 3,
-                 (row[1][1][5] << 6) | row[1][1][6], 'OPL3 carrier level')
+            for slot in carriers_of(row):
+                op = row[1][slot]
+                emit(unit, sample, -0.5, ch,
+                     0x40 + _OFFSETS[ch % 9] + 3 * slot,
+                     (op[5] << 6) | min(63, op[6] + _att(unit, level)),
+                     'OPL3 carrier level')
 
-        run_units(device,
-                  [u for u in performance.units
-                   if u.device_id == device.device_id and u.section == 'fm'],
+        run_units(device, opll_units,
                   resolve_opll, tl_opll, carrier_opll,
                   'opll_unknown_pitch_units_muted')
         _project_opll_rhythm(performance, device, emit, losses)
