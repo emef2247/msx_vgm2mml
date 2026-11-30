@@ -534,19 +534,22 @@ def _project_opl3_layer(performance, *, force=False, include_psg=False,
     rows=[];losses=Counter();plan_extra={}
     fm_rows,fm_losses,allocation=project_opl3_fm(performance,force=force)
     rows.extend(fm_rows);losses.update(fm_losses)
-    scc_used=set(allocation.values());scc_placements={}
-    if 'scc' in present:
-        if scc_v2:
-            from scc_v2 import project_scc_opl3_v2 as scc_base
-        else:
-            from musical_opl3_scc import project_scc_opl3_base as scc_base
-        scc_rows,scc_losses,scc_placements,scc_used,scc_plan=scc_base(
+    scc_used=set(allocation.values())
+    if scc_v2 and 'scc' in present:
+        # The SCCv2 route replaces the SCC lanes with fitted 4-op
+        # voices, as in the base profile.  The default route
+        # projects SCC through the wave projection below, like
+        # every other waveform source: the base profile was
+        # switched to the additive algorithm on 2026-11-28, and
+        # this layer now matches it (it previously kept the
+        # fitted 4-op base by default).
+        from scc_v2 import project_scc_opl3_v2
+        scc_rows,scc_losses,_,scc_used,scc_plan=project_scc_opl3_v2(
             performance,scc_used,force=force)
         if (scc_losses.get('scc_opl3_lanes_omitted_capacity') or
                 scc_losses.get('scc_v2_lanes_omitted_capacity')) and not force:
             raise ValueError('SCC lanes exceed OPL3 4-op pair capacity (use --force for explicit omission)')
         rows.extend(scc_rows);losses.update(scc_losses);plan_extra.update(scc_plan)
-        if scc_v2:scc_placements={}
     if huc6280_v2 and 'huc6280' in present:
         from huc6280_v2 import project_huc6280_opl3_v2
         huc_rows,huc_losses,_,scc_used,huc_plan=project_huc6280_opl3_v2(
@@ -555,8 +558,9 @@ def _project_opl3_layer(performance, *, force=False, include_psg=False,
             raise ValueError('HuC6280 lanes exceed OPL3 4-op pair capacity (use --force for explicit omission)')
         rows.extend(huc_rows);losses.update(huc_losses);plan_extra.update(huc_plan)
     wave_allocation={}
-    wave_chips={'nesapu','huc6280'}&present
+    wave_chips={'nesapu','huc6280','scc'}&present
     if huc6280_v2:wave_chips.discard('huc6280')
+    if scc_v2:wave_chips.discard('scc')
     if include_psg and 'psg' in present:wave_chips.add('psg')
     if wave_chips:
         wave_rows,wave_losses,wave_allocation=project_waves(performance,'opl3',14318180,
@@ -566,20 +570,10 @@ def _project_opl3_layer(performance, *, force=False, include_psg=False,
             raise ValueError('Waveform voices exceed OPL3 FM capacity (use --force for explicit omission)')
         rows.extend(wave_rows);losses.update(wave_losses)
         scc_used|={base+k for base in wave_allocation.values() for k in range(2)}
-    if scc_placements:
-        from musical_opl3_scc import project_scc_opl3_extras
-        ex_rows,ex_losses,ex_plan=project_scc_opl3_extras(
-            performance,scc_placements,scc_used,force=force)
-        rows.extend(ex_rows);losses.update(ex_losses);plan_extra.update(ex_plan)
     if not any(row['order']!=-2 for row in rows):
         # Nothing projects to this layer; drop the OPL3 mode
         # setup rows the FM projection emits unconditionally.
         rows=[]
-    # The SCC 4-op placements are this layer's waveform allocation
-    # too: one key says which waveform lanes went where, the
-    # scc_opl3_* entries carry the mechanism's own detail.
-    for lane,primary in scc_placements.items():
-        wave_allocation.setdefault(lane,primary)
     plan=dict(clock_hz=14318180,
         fm_allocation={str(k):v for k,v in allocation.items()},
         waveform_allocation={str(k):v for k,v in wave_allocation.items()},

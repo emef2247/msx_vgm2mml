@@ -40,6 +40,12 @@ class Opl3SccProfileTests(unittest.TestCase):
         self.assertNotIn('unavailable', layer)
         self.assertIn('waveform_allocation', layer)
         self.assertIn("('scc:0', 0)", layer['waveform_allocation'])
+        # The layer's SCC route is the same additive projection
+        # as the base profile's: no fitted 4-op evidence in the
+        # plan and no four-op pair enable in the writes.
+        self.assertNotIn('scc_opl3_fits', layer)
+        enables = [r for r in rows if r['command'][:2] == bytes((0x5f, 0x04))]
+        self.assertEqual(enables, [])
 
     def test_projection_is_deterministic(self):
         first = project_variant(performance(), 'opl3')
