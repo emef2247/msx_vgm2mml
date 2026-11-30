@@ -55,7 +55,7 @@ Blueprintでは、音色や音量の再現よりも、音符・音価・休符�
 | SCC-I（K052539） | ○ | ○ | ○ |
 | DCSG（SN76489） | ― | ○ | ○ |
 | DCSGx2 | ― | ○ | ○ |
-| HuC6280 | △ | ○ | △ |
+| HuC6280 | △ | ○ | ○ |
 | NES APU | ○ | ○ | ○ |
 | FDS | ○ | ○ | ○ |
 | OPM（YM2151） | ― | ○ | ○ |
@@ -115,7 +115,7 @@ MGSDRV本体は16KBを超える演奏データも処理できますが、プレ�
 1本目のカートリッジのプロファイルが入力音源ごとに生成されるかの一覧です（○：生成される、△：制限あり・未変換部分あり、—：生成されない）。
 
 | プロファイル | psg | scc | scci | opll | dcsg | dcsgx2 | apu | apu_fds | huc6280 | opna | opm | opn2 | opm_msm6258 | opm_segapcm | opn | opn_segapcm |
-|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
 | sfg01 | ○ | ○ | ○ | ○ | ○ | ○ | ○ | ○ | △ | ○ | ○ | △ | △ | △ | ○ | △ |
 | makoto | ○ | ○ | ○ | ○ | ○ | ○ | ○ | ○ | △ | ○ | ○ | ○ | ○ | △ | ○ | △ |
 | misato | ○ | ○ | ○ | ○ | ○ | ○ | △ | △ | △ | △ | ○ | △ | △ | △ | ○ | △ |
@@ -221,7 +221,7 @@ The `--force` option does not guarantee successful conversion of every input. It
 | SCC-I (K052539) | Yes | Yes | Yes |
 | DCSG (SN76489) | No | Yes | Yes |
 | DCSGx2 | No | Yes | Yes |
-| HuC6280 | Approximate | Yes | Approximate |
+| HuC6280 | Approximate | Yes | Yes |
 | NES APU | Yes | Yes | Yes |
 | FDS | Yes | Yes | Yes |
 | OPM (YM2151) | No | Yes | Yes |
@@ -276,7 +276,7 @@ Output goes to `vgm-variants/<first cartridge profile>/<song>.vgm`. Compositions
 Base profiles generated for each source type (Yes: generated, Approximate: generated with limitations or unconverted parts, No: not generated).
 
 | Profile | psg | scc | scci | opll | dcsg | dcsgx2 | apu | apu_fds | huc6280 | opna | opm | opn2 | opm_msm6258 | opm_segapcm | opn | opn_segapcm |
-|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
+|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|
 | sfg01 | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Approximate | Yes | Yes | Approximate | Approximate | Approximate | Yes | Approximate |
 | makoto | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Yes | Approximate | Yes | Yes | Yes | Yes | Approximate | Yes | Approximate |
 | misato | Yes | Yes | Yes | Yes | Yes | Yes | Approximate | Approximate | Approximate | Approximate | Yes | Approximate | Approximate | Approximate | Yes | Approximate |
