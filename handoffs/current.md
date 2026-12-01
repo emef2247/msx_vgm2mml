@@ -1,3 +1,17 @@
+# SCCv2 / HuC6280v2 routes removed (2026-12-01)
+
+At the owner's direction the parametric fitting routes are deleted:
+the --scc-v2 / --scc-fm-parametric / --huc6280-v2 flags, py/scc_v2.py,
+py/huc6280_v2.py, tools/scc_v2/, and the scc_v2 / huc6280_v2 wiring in
+py/musical_variants.py (the additive wave projection is the only SCC /
+HuC6280 route again, in the single profiles and the layered OPL3
+layer alike). Branch claude/remove-scc-v2-routes, based on v2.6.1
+(3e114d2). Verification: giselle variant VGMs byte-identical to the
+base for every profile; full test suite shows no new failures against
+the base (the four base-only failures were export-flow tests failing
+in the baseline worktree for lack of node_modules). The owner takes
+this commit as part of v2.6.2 and updates both repositories himself.
+
 # SCCv2 rename and renderer setup script (2026-11-26, later)
 
 At the owner's direction the parametric SCC route is now its own named
