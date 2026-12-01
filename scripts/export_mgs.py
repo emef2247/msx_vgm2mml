@@ -99,26 +99,6 @@ def build_parser():
                              'following the same channel\'s key-off sooner is '
                              'delayed to keep that off->on interval (default '
                              '16, eseopl3patcher\'s discipline; 0 disables)')
-    parser.add_argument('--scc-v2', action='store_true',
-                        help='SCCv2: project SCC waveform voices in variant VGMs '
-                             'by fitting FM parameters to each waveform and its '
-                             'software envelope (per-waveform spectral patch and '
-                             'envelope fits against renderer cores) instead of '
-                             'the additive route. Requires the Nuked OPL3 '
-                             'renderer, the IKAOPM simulator and libvgm vgm2wav '
-                             '(locations: MSX_SCCV2_NUKED_RENDER / '
-                             'MSX_SCCV2_IKAOPM_SIM / MSX_SCCV2_VGM2WAV; '
-                             'tools/scc_v2/setup_renderers.sh installs them)')
-    parser.add_argument('--scc-fm-parametric', action='store_true', dest='scc_v2',
-                        help=argparse.SUPPRESS)
-    parser.add_argument('--huc6280-v2', action='store_true',
-                        help='HuC6280v2: project HuC6280 waveform voices in '
-                             'variant VGMs by fitting FM parameters to each '
-                             'waveform and its observed volume trajectory '
-                             '(per-waveform spectral patch and envelope fits '
-                             'against renderer cores) instead of the additive '
-                             'route. Uses the same renderers as --scc-v2 '
-                             '(MSX_SCCV2_* locations)')
     parser.add_argument('--opna-law', action='store_true',
                         help='Apply the measured OPN2>OPNA conversion law to the '
                              'OPNA FM lane of OPN2 target and variant VGMs '
@@ -240,8 +220,6 @@ def _update_song_variants(path, relative, package, output, args):
                                    write_writes_csv=args.debug or args.dump_passes,
                                    opl3_keyon_wait=args.opl3_keyon_wait,
                                    dcsg_gain=args.dcsg_gain, opna_law=args.opna_law,
-                                   scc_v2=args.scc_v2,
-                                   huc6280_v2=args.huc6280_v2,
                                    soundcore_levels=args.soundcore_levels,
                                    volume_offsets=dict(
                                        opm_melody=args.v_offset_opm_melody,
