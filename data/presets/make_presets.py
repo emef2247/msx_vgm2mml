@@ -498,7 +498,15 @@ def _fitted_opl3_json():
                        'the OPM table, 2026-11-20 against real '
                        'YM2413 recordings) were intermediate '
                        'stages toward this fit; see OPL3_FIT in '
-                       'make_presets.py.')
+                       'make_presets.py. KSL ships as the seed '
+                       'values carried through the base frame '
+                       'conversion (OPL3 KSL 1/2/3 reproduce OPLL '
+                       'KSL 2/1/3; probe-verified 2026-12-03 '
+                       'against IKAOPLL, Nuked and hardware '
+                       'recordings); the ksl values recorded in '
+                       'OPL3_FIT are the fit record only.')
+    base_ksl = [[op['ksl'] for op in voice['ops']]
+                for voice in doc['voices']]
     for voice in doc['voices']:
         fit = OPL3_FIT[voice['name']]
         if 'fb' in fit:
@@ -507,6 +515,25 @@ def _fitted_opl3_json():
             voice['level_trim_tl'] = fit['level_trim_tl']
         for oi, fields in fit.get('ops', {}).items():
             voice['ops'][oi].update(fields)
+    # Owner policy, 2026-12-03: the shipped KSL is the seed's
+    # own, carried through the base frame conversion; the fit's
+    # ksl values are not shipped.  The 2026-12-03 probe
+    # (carrier-only voice, KSL 0..3 x block 0..7 x five FNUMs,
+    # rendered with IKAOPLL and Nuked and confirmed on the
+    # owner's hardware recordings) established the
+    # correspondence: OPL3 KSL 1/2/3 attenuate like OPLL KSL
+    # 2/1/3 (max deviation 0.7 dB over the grid), which is
+    # exactly the re-frame the base conversion applies.  The
+    # fitted values were fit-pitch artefacts (Horn's carrier
+    # KSL 3 reaches -42 dB at the top of the grid and collapsed
+    # whole passages of F1SP3D01).  The seed's own KSL is small
+    # (carrier: Violin 1; modulator: Piano / Harpsichord /
+    # ElecGuitar 2, AcoustBass 1, in OPLL values), so restoring
+    # the base values below reproduces the originals' pitch
+    # behaviour without reintroducing the fit artefacts.
+    for voice, saved in zip(doc['voices'], base_ksl):
+        for op, ksl in zip(voice['ops'], saved):
+            op['ksl'] = ksl
     return doc
 
 
