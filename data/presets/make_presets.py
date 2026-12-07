@@ -551,6 +551,10 @@ def _fitted_opl3_json():
 # voices were accepted at that audition.  Carrier TL is a
 # performance value (source VOL << 2) plus the per-voice
 # level_trim_tl; the stored carrier tl is not used.
+# The ksl values recorded in this fit stay as the fit's
+# record and are not shipped: the shipped KSL is the seed's
+# own, carried through the base frame conversion (owner
+# policy, 2026-12-03; see _fitted_y8950_json).
 Y8950_FIT = [
     {'index': 1, 'name': 'Violin', 'fb': 7, 'level_trim_tl': 0, 'ops': [{'am': 0, 'vib': 0, 'egt': 1, 'ksr': 0, 'mul': 1, 'ksl': 0, 'tl': 30, 'ar': 13, 'dr': 0, 'sl': 0, 'rr': 1}, {'am': 0, 'vib': 1, 'egt': 1, 'ksr': 0, 'mul': 1, 'ksl': 3, 'tl': 0, 'ar': 9, 'dr': 8, 'sl': 0, 'rr': 7}]},
     {'index': 2, 'name': 'Guitar', 'fb': 3, 'level_trim_tl': 0, 'ops': [{'am': 1, 'vib': 0, 'egt': 0, 'ksr': 0, 'mul': 3, 'ksl': 2, 'tl': 25, 'ar': 12, 'dr': 7, 'sl': 2, 'rr': 0}, {'am': 0, 'vib': 1, 'egt': 0, 'ksr': 0, 'mul': 1, 'ksl': 1, 'tl': 0, 'ar': 9, 'dr': 3, 'sl': 1, 'rr': 3}]},
@@ -572,24 +576,54 @@ Y8950_FIT = [
 
 def _fitted_y8950_json():
     import copy
-    return {'target': 'msxaudio', 'chip': 'y8950', 'clock_hz': 3579545,
-            'source': 'Y8950_FIT in make_presets.py; do not hand-edit',
-            'law': ('fitted per voice against IKAOPLL WAV output '
-                    '(YM2413 reference renders by the decap-based '
-                    'IKAOPLL RTL simulation); this set holds Y8950 '
-                    'parameters only and no OPLL preset data; see '
-                    'Y8950_FIT in make_presets.py'),
-            'fit_note': ('Voices fitted per voice against IKAOPLL '
-                         'WAV output with ymfm Y8950 candidate '
-                         'renders, 2026-11-22; see Y8950_FIT in '
-                         'make_presets.py for the method and the '
-                         'audition outcome.'),
-            'voices': copy.deepcopy(Y8950_FIT),
-            'rhythm': {'kind': 'opl_native',
-                       'note': 'OPLL percussion projects to the target '
-                               'native rhythm unit using the configured rhythm '
-                               'parameters (musical_opl_target / '
-                               'musical_opl3_target); no FM rows.'}}
+    doc = {'target': 'msxaudio', 'chip': 'y8950', 'clock_hz': 3579545,
+           'source': 'Y8950_FIT in make_presets.py; do not hand-edit',
+           'law': ('fitted per voice against IKAOPLL WAV output '
+                   '(YM2413 reference renders by the decap-based '
+                   'IKAOPLL RTL simulation); this set holds Y8950 '
+                   'parameters only and no OPLL preset data; see '
+                   'Y8950_FIT in make_presets.py'),
+           'fit_note': ('Voices fitted per voice against IKAOPLL '
+                        'WAV output with ymfm Y8950 candidate '
+                        'renders, 2026-11-22; see Y8950_FIT in '
+                        'make_presets.py for the method and the '
+                        'audition outcome. KSL ships as the seed '
+                        'values carried through the base frame '
+                        'conversion (Y8950 KSL 1/2/3 reproduce '
+                        'OPLL KSL 2/1/3; probe-verified '
+                        '2026-12-03 against IKAOPLL, ymfm and '
+                        'libvgm renders and the owner\'s hardware '
+                        'recordings); the ksl values recorded in '
+                        'Y8950_FIT are the fit record only.'),
+           'voices': copy.deepcopy(Y8950_FIT),
+           'rhythm': {'kind': 'opl_native',
+                      'note': 'OPLL percussion projects to the target '
+                              'native rhythm unit using the configured rhythm '
+                              'parameters (musical_opl_target / '
+                              'musical_opl3_target); no FM rows.'}}
+    # Owner policy, 2026-12-03 (mirrors _fitted_opl3_json): the
+    # shipped KSL is the seed's own, carried through the base
+    # frame conversion; the fit's ksl values are not shipped.
+    # The 2026-12-03 probe (carrier-only voice, KSL 0..3 x
+    # block 0..7 x five FNUMs, rendered with IKAOPLL, ymfm and
+    # libvgm and confirmed on the owner's hardware recordings -
+    # two pseudo-MSX-AUDIO units at both clock settings, four
+    # recordings in all) established the correspondence for
+    # the Y8950 as well: KSL 1/2/3 attenuate like OPLL KSL
+    # 2/1/3 (grid maximum deviation 0.24 dB in the renders;
+    # hardware means 0.78-1.41 dB), which is exactly the
+    # re-frame the base conversion applies.  The seed's own
+    # KSL is small (carrier: Violin 1; modulator: Piano /
+    # Harpsichord / ElecGuitar 2, AcoustBass 1, in OPLL
+    # values), so restoring the base values below reproduces
+    # the originals' pitch behaviour.
+    base = _established_opl_json('msxaudio', 'y8950', 3579545)
+    base_ksl = {voice['name']: [op['ksl'] for op in voice['ops']]
+                for voice in base['voices']}
+    for voice in doc['voices']:
+        for op, ksl in zip(voice['ops'], base_ksl[voice['name']]):
+            op['ksl'] = ksl
+    return doc
 
 
 def write_target_jsons():
