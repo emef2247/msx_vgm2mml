@@ -9,6 +9,13 @@ each gate's interior boundaries on the unit as a 'score_boundaries'
 parameter, and project_waves re-articulates there (key-off, then
 key-on at the same sample) on every FM arm.  Without the option the
 unit parameters and the projection are exactly the legacy ones.
+
+The same evidence is judged for NES APU/FDS and HuC6280 wave gates
+from the units' own segment states (no score layer exists there):
+pitch_write is any interior period/frequency change, settings_change
+a duty or waveform change, and volume_rise a level rise under the
+channel's immediate level control (constant volume, fixed gain, or
+the HuC effective level); envelope motion is not an articulation.
 """
 from pathlib import Path
 import sys
@@ -174,6 +181,159 @@ class WaveRearticulationTests(unittest.TestCase):
                 rows, _, _ = project_waves(wave_performance(False), chip, clock,
                                            force=True)
                 self.assertEqual(self.boundary_rows(rows), [])
+
+
+sys.path.insert(0, str(Path(__file__).parent))
+from test_nesapu import (make_vgm as nes_vgm, pulse_note as nes_pulse_note,
+                         wait as nes_wait, write as nes_write)
+from test_huc6280 import (make_vgm as huc_vgm, wave as huc_wave,
+                          wait as huc_wait, write as huc_write)
+
+
+def built_units(raw, score_boundaries):
+    with tempfile.TemporaryDirectory() as folder:
+        source = Path(folder) / 'source.vgm'
+        source.write_bytes(raw)
+        performance = build_native_performance(
+            source, Path(folder) / 'out', 'source',
+            legacy_score_boundaries=score_boundaries)
+        return performance.units
+
+
+def boundaries_of(unit):
+    return dict(unit.parameters).get('score_boundaries')
+
+
+class NesApuBoundaryTests(unittest.TestCase):
+    def test_pulse_constant_volume_rise_attached_only_when_enabled(self):
+        # duty 2, constant volume 8, raised to 12 mid-gate
+        raw = nes_vgm(nes_write(21, 1) + nes_write(0, 0x98)
+                      + nes_write(2, 253) + nes_write(3, 1 << 3)
+                      + nes_wait(22050) + nes_write(0, 0x9c) + nes_wait(22050))
+        legacy = built_units(raw, False)
+        self.assertEqual(len(legacy), 1)
+        self.assertIsNone(boundaries_of(legacy[0]))
+        carried = built_units(raw, True)
+        self.assertEqual(len(carried), 1)
+        self.assertEqual(boundaries_of(carried[0]),
+                         ((22050, ('volume_rise',)),))
+
+    def test_pulse_pitch_write_without_retrigger_attached(self):
+        raw = nes_vgm(nes_pulse_note() + nes_wait(22050)
+                      + nes_write(2, 200) + nes_wait(22050))
+        carried = built_units(raw, True)
+        self.assertEqual(len(carried), 1)
+        self.assertEqual(boundaries_of(carried[0]),
+                         ((22050, ('pitch_write',)),))
+
+    def test_pulse_duty_change_is_settings_change(self):
+        raw = nes_vgm(nes_pulse_note() + nes_wait(22050)
+                      + nes_write(0, 0x3f) + nes_wait(22050))
+        carried = built_units(raw, True)
+        self.assertEqual(boundaries_of(carried[0]),
+                         ((22050, ('settings_change',)),))
+
+    def test_envelope_mode_rises_are_not_boundaries(self):
+        # duty 2, looping hardware envelope: the decay wraps back to
+        # full level inside the gate, but envelope motion is the
+        # envelope itself, not an articulation.
+        raw = nes_vgm(nes_write(21, 1) + nes_write(0, 0xa0)
+                      + nes_write(2, 253) + nes_write(3, 1 << 3)
+                      + nes_wait(44100))
+        carried = built_units(raw, True)
+        self.assertTrue(carried)
+        self.assertTrue(all(boundaries_of(u) is None for u in carried))
+
+    def test_triangle_carries_pitch_write_only(self):
+        raw = nes_vgm(nes_write(21, 4) + nes_write(8, 0xff)
+                      + nes_write(10, 253) + nes_write(11, 1 << 3)
+                      + nes_wait(22050) + nes_write(10, 200)
+                      + nes_wait(22050))
+        carried = [u for u in built_units(raw, True) if u.section == 'triangle']
+        self.assertEqual(len(carried), 1)
+        self.assertEqual(boundaries_of(carried[0]),
+                         ((22050, ('pitch_write',)),))
+
+    def test_retrigger_pitch_change_stays_a_unit_split(self):
+        # A length load restates the pitch: the gate splits there, so
+        # no interior boundary is attached to either unit.
+        raw = nes_vgm(nes_pulse_note() + nes_wait(22050)
+                      + nes_write(2, 200) + nes_write(3, 1 << 3)
+                      + nes_wait(22050))
+        carried = built_units(raw, True)
+        self.assertEqual(len(carried), 2)
+        self.assertTrue(all(boundaries_of(u) is None for u in carried))
+
+
+def fds_song(extra, wave_value=32):
+    return nes_vgm(nes_write(0x29, 0x80)
+                   + b''.join(nes_write(0x40 + i, wave_value) for i in range(64))
+                   + nes_write(0x29, 0x00) + nes_write(0x20, 0x80 | 16)
+                   + nes_write(0x22, 0x00) + nes_write(0x23, 0x01) + extra)
+
+
+class FdsBoundaryTests(unittest.TestCase):
+    def fds_unit(self, raw):
+        carried = [u for u in built_units(raw, True) if u.section == 'fds']
+        self.assertEqual(len(carried), 1)
+        return carried[0]
+
+    def test_fixed_gain_rise_is_volume_rise(self):
+        unit = self.fds_unit(fds_song(nes_wait(22050)
+                                      + nes_write(0x20, 0x80 | 24)
+                                      + nes_wait(22050)))
+        self.assertEqual(boundaries_of(unit), ((22050, ('volume_rise',)),))
+
+    def test_frequency_write_is_pitch_write(self):
+        unit = self.fds_unit(fds_song(nes_wait(22050) + nes_write(0x22, 0x40)
+                                      + nes_wait(22050)))
+        self.assertEqual(boundaries_of(unit), ((22050, ('pitch_write',)),))
+
+    def test_wave_rewrite_is_settings_change(self):
+        rewrite = (nes_wait(22050) + nes_write(0x29, 0x80)
+                   + b''.join(nes_write(0x40 + i, 16) for i in range(64))
+                   + nes_write(0x29, 0x00) + nes_wait(22050))
+        unit = self.fds_unit(fds_song(rewrite))
+        self.assertEqual(boundaries_of(unit), ((22050, ('settings_change',)),))
+
+    def test_envelope_gain_rise_is_not_a_boundary(self):
+        raw = nes_vgm(nes_write(0x29, 0x80)
+                      + b''.join(nes_write(0x40 + i, 32) for i in range(64))
+                      + nes_write(0x29, 0x00) + nes_write(0x2a, 1)
+                      + nes_write(0x20, 0x40)
+                      + nes_write(0x22, 0x00) + nes_write(0x23, 0x01)
+                      + nes_wait(44100))
+        unit = self.fds_unit(raw)
+        self.assertIsNone(boundaries_of(unit))
+
+
+class HucBoundaryTests(unittest.TestCase):
+    def test_volume_rise_attached_only_when_enabled(self):
+        raw = huc_vgm(huc_write(1, 255) + huc_wave(level=10) + huc_wait(22050)
+                      + huc_write(4, 128 | 31) + huc_wait(22050))
+        legacy = built_units(raw, False)
+        self.assertEqual(len(legacy), 1)
+        self.assertIsNone(boundaries_of(legacy[0]))
+        carried = built_units(raw, True)
+        self.assertEqual(len(carried), 1)
+        self.assertEqual(boundaries_of(carried[0]),
+                         ((22050, ('volume_rise',)),))
+
+    def test_frequency_write_is_pitch_write(self):
+        raw = huc_vgm(huc_write(1, 255) + huc_wave() + huc_wait(22050)
+                      + huc_write(2, 100) + huc_wait(22050))
+        carried = built_units(raw, True)
+        self.assertEqual(len(carried), 1)
+        self.assertEqual(boundaries_of(carried[0]),
+                         ((22050, ('pitch_write',)),))
+
+    def test_waveform_rewrite_is_settings_change(self):
+        raw = huc_vgm(huc_write(1, 255) + huc_wave(values=(31,) * 32)
+                      + huc_wait(22050) + huc_write(6, 0) + huc_wait(22050))
+        carried = built_units(raw, True)
+        self.assertEqual(len(carried), 1)
+        self.assertEqual(boundaries_of(carried[0]),
+                         ((22050, ('settings_change',)),))
 
 
 if __name__ == '__main__':

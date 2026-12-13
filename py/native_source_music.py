@@ -747,8 +747,10 @@ def build_native_performance(source,outdir,stem=None,legacy_performances=(),lega
                              legacy_score_boundaries=False):
     """Build source-native musical structure with reversible control evidence.
 
-    With legacy_score_boundaries, the PSG/SCC score layer's interior
-    partition boundaries are carried on the gate units as auxiliary
+    With legacy_score_boundaries, articulation boundaries judged at
+    segment resolution (the PSG/SCC score layer's partition, and the
+    equivalent segment-state judgments for NES APU/FDS and HuC6280
+    wave gates) are carried on the gate units as auxiliary
     'score_boundaries' evidence for target projections; the default
     keeps the established unit parameters unchanged.
     """
@@ -758,10 +760,10 @@ def build_native_performance(source,outdir,stem=None,legacy_performances=(),lega
     builder=_Builder(bundle);builder.commands()
     if any(e.command==0xb9 for e in bundle['events']):
         from native_huc6280 import add_units
-        add_units(builder,root,stem)
+        add_units(builder,root,stem,score_boundaries=legacy_score_boundaries)
     if any(e.command==0xb4 for e in bundle['events']):
         from native_nesapu import add_units
-        add_units(builder,root,stem)
+        add_units(builder,root,stem,score_boundaries=legacy_score_boundaries)
     for chip in ('opm','opna','opn2','opn'):builder.fm(chip)
     if any(d.chip=='opn2' for d in builder.devices.values()):
         from native_pcm import add_opn2_pcm

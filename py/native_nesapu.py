@@ -18,7 +18,48 @@ def _pitch_hz(trace, view):
     return trace.clock_hz / (divisor * (view.period + 1)) if trace.clock_hz else None
 
 
-def add_units(builder, root, stem):
+def _unit_score_boundaries(active):
+    """Interior articulation boundaries of one APU/FDS gate unit.
+
+    Judged from the unit's own segment states at segment resolution,
+    with the score layer's reason vocabulary: a pitch_write is any
+    period change inside the gate (length loads already split the
+    unit, so an interior change is by construction unaccompanied by
+    a retrigger; sweep steps count too, as the PSG/SCC score layer
+    draws no vibrato/slide distinction either), a settings_change is
+    a pulse duty or FDS waveform change, and a volume_rise is a level
+    rise under the channel's immediate level control (constant-volume
+    mode for the pulses, fixed gain for FDS; envelope-mode gain
+    motion is the envelope itself, not an articulation).  The
+    triangle has no level control, so it only carries pitch_write.
+    """
+    merged = {}
+    previous = None
+    for _, segment in active:
+        view = segment.state
+        if previous is not None:
+            before = previous.state
+            reasons = []
+            if view.period != before.period:
+                reasons.append('pitch_write')
+            if view.kind == 'pulse':
+                if view.duty != before.duty:
+                    reasons.append('settings_change')
+                if view.control & 16 and view.volume > before.volume:
+                    reasons.append('volume_rise')
+            elif view.kind == 'fds':
+                if view.wave_id != before.wave_id:
+                    reasons.append('settings_change')
+                if view.control & 0x80 and view.volume > before.volume:
+                    reasons.append('volume_rise')
+            if reasons:
+                at = segment.start_vgmticks
+                merged[at] = tuple(dict.fromkeys(merged.get(at, ()) + tuple(reasons)))
+        previous = segment
+    return tuple(sorted(merged.items()))
+
+
+def add_units(builder, root, stem, score_boundaries=False):
     trace = analyze(builder.raw)
     trace.dump(root, stem)
     device = builder.device('nesapu')
@@ -55,6 +96,15 @@ def add_units(builder, root, stem):
                      ('waveform_u6', tuple(trace.fds_waves[view.wave_id]))) if view.kind == 'fds' else \
                     (('waveform', 'triangle'),)
                 append(voices, at, builder.voice(device, section, parameters))
+            parameters = (('boundary_origin', 'source_audibility_or_counter_transition'),
+                 ('volume_domain', 'native_apu_level_0_15' if section != 'triangle'
+                  else 'triangle_fixed_level_no_volume_register'),
+                 ('dpcm_events_retained_in_trace', bool(trace.dpcm_events)),
+                 ('fds_waves_retained_in_trace', bool(trace.fds_waves)))
+            if score_boundaries and section in ('pulse', 'triangle', 'fds'):
+                attached = _unit_score_boundaries(active)
+                if attached:
+                    parameters += (('score_boundaries', attached),)
             builder.units.append(NativeUnit(
                 f'nesapu:0:{channel}:gate:{number}', device.device_id,
                 section, channel, first.start_vgmticks, last.end_vgmticks,
@@ -63,11 +113,7 @@ def add_units(builder, root, stem):
                                     first.start_vgmticks, last.end_vgmticks),
                 tuple(i for i, _ in active),
                 'unpitched' if section == 'noise' else 'melody',
-                (('boundary_origin', 'source_audibility_or_counter_transition'),
-                 ('volume_domain', 'native_apu_level_0_15' if section != 'triangle'
-                  else 'triangle_fixed_level_no_volume_register'),
-                 ('dpcm_events_retained_in_trace', bool(trace.dpcm_events)),
-                 ('fds_waves_retained_in_trace', bool(trace.fds_waves)))))
+                parameters))
             number += 1
             active.clear()
 
