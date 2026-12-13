@@ -92,13 +92,14 @@ def build_parser():
                              'and variant VGMs (default 0.25, the level settled by '
                              'real-hardware listening 2026-11-08; 1.0 = no shift, '
                              'e.g. 0.036 matches the x68k PCM balance)')
-    parser.add_argument('--opl3-keyon-wait', type=int, default=16,
+    parser.add_argument('--opl3-keyon-wait', type=int, default=0,
                         help='OPL3 key-on timing care in variant VGMs, in '
                              '44.1 kHz samples: a key-on A0/B0 pair is emitted '
                              'this long after its setup writes, and a key-on '
                              'following the same channel\'s key-off sooner is '
                              'delayed to keep that off->on interval (default '
-                             '16, eseopl3patcher\'s discipline; 0 disables)')
+                             '0: no retiming; 16 applies eseopl3patcher\'s '
+                             'discipline)')
     parser.add_argument('--opna-law', action='store_true',
                         help='Apply the measured OPN2>OPNA conversion law to the '
                              'OPNA FM lane of OPN2 target and variant VGMs '

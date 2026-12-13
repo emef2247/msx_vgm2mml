@@ -76,7 +76,7 @@ def _volume_offsets(volume_offsets):
     return {**DEFAULT_VOLUME_OFFSETS, **(volume_offsets or {})}
 
 
-def _write(performance, rows, prefix, path, *, opl3_keyon_wait=16):
+def _write(performance, rows, prefix, path, *, opl3_keyon_wait=0):
     from native_imports.vgm_timing import command_times
     rows=sorted(rows,key=lambda row:(row['sample'],row.get('order',0)))
     # OPL3 F-number writes are load-bearing as A0/B0 pairs on real
@@ -782,7 +782,7 @@ def project_variant(performance, profile, *, force=False, dcsg_gain=.25, opna_la
 
 def export_variants(performance, outdir, stem, *, force=False, dcsg_gain=.25, opna_law=False,
                     soundcore_levels=False, volume_offsets=None,
-                    write_writes_csv=True, opl3_keyon_wait=16):
+                    write_writes_csv=True, opl3_keyon_wait=0):
     root=Path(outdir);root.mkdir(parents=True,exist_ok=True);results={}
     for profile in PROFILES:
         folder=root/variant_folder(profile);folder.mkdir(parents=True,exist_ok=True)
