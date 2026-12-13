@@ -36,7 +36,9 @@ its base profile's output is not published; the diagnostics record it as
 `identical_to_parent`. The two auxiliary SFG01 compositions are OPM, or
 OPM + PCM when the source carries PCM.
 PCM-bearing sources can use makoto, layered, and the two auxiliary SFG01
-compositions; plain sfg01 cannot play their PCM. Native OPNA rhythm can
+compositions; plain sfg01 cannot play their PCM, so like misato and opl3
+it omits the PCM content under --force (recorded as a loss) and is
+unavailable without it. Native OPNA rhythm can
 also use the Makoto auxiliary composition. Unsupported profiles have explicit
 reasons in `_diagnostics/<stem>/vgm_variants.json`.
 
