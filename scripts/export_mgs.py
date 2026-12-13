@@ -136,6 +136,8 @@ def build_parser():
     loops.add_argument('--legacy-loops',dest='loop_mode',action='store_const',const='envelope-first',help=argparse.SUPPRESS)
     parser.add_argument('--skip-keyon-counts', action='store_true',
                         help=argparse.SUPPRESS)
+    parser.add_argument('--score-boundaries', action='store_true',
+                        help=argparse.SUPPRESS)
     parser.add_argument('--libkss-module', type=Path,
                         help='Explicit libkss-js entry point for MGS export')
     return parser
@@ -215,7 +217,11 @@ def _update_song_variants(path, relative, package, output, args):
     try:
         from native_source_music import build_native_performance
         from musical_variants import export_variants
-        performance = build_native_performance(path, stage_root / 'native', stem)
+        build_options = {}
+        if getattr(args, 'score_boundaries', False):
+            build_options['legacy_score_boundaries'] = True
+        performance = build_native_performance(path, stage_root / 'native', stem,
+                                               **build_options)
         summaries = export_variants(performance, stage_root, stem, force=args.force,
                                    write_writes_csv=args.debug or args.dump_passes,
                                    opl3_keyon_wait=args.opl3_keyon_wait,
