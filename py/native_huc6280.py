@@ -5,7 +5,42 @@ from huc6280 import analyze,attenuation_levels
 from native_music import NativeUnit
 
 
-def add_units(builder,root,stem):
+def _effective_level(segment):
+    left,right=segment.attenuation
+    return (10**(-1.5*left/20)+10**(-1.5*right/20))/2
+
+
+def _unit_score_boundaries(active):
+    """Interior articulation boundaries of one HuC wave-mode gate unit.
+
+    Judged from the unit's own segment states at segment resolution,
+    with the score layer's reason vocabulary: a pitch_write is any
+    frequency change inside the gate (key-on edges already split the
+    unit, so an interior change keeps the channel enabled), a
+    settings_change is a waveform change, and a volume_rise is a rise
+    of the effective level (channel volume and balances folded into
+    the L/R attenuation pair, the same folding the wave projection
+    uses).  The recorded dda_reset_edge is not used: it coincides
+    with mode transitions that already split the unit.
+    """
+    merged={};previous=None
+    for _,segment in active:
+        state=segment.state
+        if previous is not None:
+            before=previous.state;reasons=[]
+            if state.frequency!=before.frequency:reasons.append('pitch_write')
+            if (state.waveform_id,state.waveform)!=(before.waveform_id,before.waveform):
+                reasons.append('settings_change')
+            if _effective_level(segment)>_effective_level(previous):
+                reasons.append('volume_rise')
+            if reasons:
+                at=segment.start_vgmticks
+                merged[at]=tuple(dict.fromkeys(merged.get(at,())+tuple(reasons)))
+        previous=segment
+    return tuple(sorted(merged.items()))
+
+
+def add_units(builder,root,stem,score_boundaries=False):
     trace=analyze(builder.raw)
     trace.dump(root,stem)
     device=builder.device('huc6280')
@@ -53,14 +88,18 @@ def add_units(builder,root,stem):
                         if trace.clock_hz and mode=='wave' else None)))
                 append(voices,at,voice)
             section='pcm_dda' if mode=='dda' else mode
+            parameters=(('boundary_origin','source_audibility_or_mode_transition'),
+                 ('volume_domain','native_control_level_and_left_right_attenuation'),
+                 ('dda_samples_retained_in_control_ids',mode=='dda'),
+                 ('lfo_pitch_phase_unmodeled',any(s.lfo_control&3 for _,s in active)))
+            if score_boundaries and mode=='wave':
+                attached=_unit_score_boundaries(active)
+                if attached:parameters+=(('score_boundaries',attached),)
             builder.units.append(NativeUnit(f'huc6280:0:{channel}:gate:{number}',device.device_id,
                 section,channel,first.start_vgmticks,last.end_vgmticks,tuple(pitch),tuple(volume),tuple(voices),
                 identities(channel,first.start_vgmticks,last.end_vgmticks),tuple(i for i,_ in active),
                 'pcm' if mode=='dda' else 'noise' if mode=='noise' else 'melody',
-                (('boundary_origin','source_audibility_or_mode_transition'),
-                 ('volume_domain','native_control_level_and_left_right_attenuation'),
-                 ('dda_samples_retained_in_control_ids',mode=='dda'),
-                 ('lfo_pitch_phase_unmodeled',any(s.lfo_control&3 for _,s in active)))))
+                parameters))
             if mode=='dda':
                 from native_pcm import add_huc_pcm
                 add_huc_pcm(builder,trace,device,channel,active,number)

@@ -91,7 +91,7 @@ class Opl3KeyonWaitTest(unittest.TestCase):
             row(0, 1, 0xa0, 0x10),
             row(0, 2, 0xb0, 0x34),
             row(200, 0, 0xb0, 0x14),
-        ])
+        ], opl3_keyon_wait=16)
         self.assertEqual(events, [
             (0, 0x20, 0x01), (16, 0xa0, 0x10), (16, 0xb0, 0x34),
             (200, 0xb0, 0x14),
@@ -105,7 +105,7 @@ class Opl3KeyonWaitTest(unittest.TestCase):
             row(104, 0, 0xa0, 0x20),
             row(104, 1, 0xb0, 0x34),
             row(300, 0, 0xb0, 0x14),
-        ])
+        ], opl3_keyon_wait=16)
         self.assertEqual(events, [
             (16, 0xa0, 0x10), (16, 0xb0, 0x34),
             (100, 0xb0, 0x14),
@@ -128,7 +128,7 @@ class Opl3KeyonWaitTest(unittest.TestCase):
             row(0, 0, 0xa0, 0x10),
             row(0, 1, 0xb0, 0x34),
             row(8, 0, 0xb0, 0x14),
-        ])
+        ], opl3_keyon_wait=16)
         self.assertEqual(events, [
             (8, 0xa0, 0x10), (8, 0xb0, 0x34), (8, 0xb0, 0x14),
         ])

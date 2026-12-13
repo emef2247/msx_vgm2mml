@@ -138,8 +138,8 @@ def project_waves(performance, target_chip, clock, reserved=(), *, force=False, 
         if device.chip=='psg' and any(v in voices and dict(voices[v].parameters).get('hardware_envelope')
                 for _,v in unit.voice_curve):
             losses['psg_hardware_envelope_shape_not_doubled'] += 1
-        def emit(at,reg,val,reason,port=0):
-            rows.append(record(unit,at,bytes((0x54 if target_chip=='opm' else 0x56+port,reg,val&255)),reason))
+        def emit(at,reg,val,reason,port=0,order=0):
+            rows.append(record(unit,at,bytes((0x54 if target_chip=='opm' else 0x56+port,reg,val&255)),reason,order))
         def emit_opl3(at,ch,reg,val,reason,order=0):
             rows.append(record(unit,at,_opl3_command(ch,reg,val&255),reason,order))
         def gate_off_opl3(at,reason,order=0):
@@ -156,7 +156,15 @@ def project_waves(performance, target_chip, clock, reserved=(), *, force=False, 
                 ch=target+bank
                 emit_y8950(at,ch,0xb0+ch,(block<<2)|(fnum>>8),reason,order)
         started=False;last_pitch=None;mult_approx_noted=False
-        for at in times(unit):
+        # Score-layer articulation boundaries carried as auxiliary
+        # unit evidence (PSG/SCC): at an interior boundary the
+        # sounding gate is re-articulated -- key-off, then key-on at
+        # the same sample with the carried curve state -- so the
+        # target EG restarts where the score partition starts a new
+        # note.  No such evidence exists in legacy performances.
+        score_boundaries={at for at,_ in dict(unit.parameters).get('score_boundaries',())
+            if unit.start_sample<at<unit.end_sample}
+        for at in sorted(set(times(unit))|score_boundaries):
             voice=voices.get(curve_value(unit.voice_curve,at))
             identity=voice.voice_id if voice else device.chip
             if identity not in spectra:spectra[identity]=_spectrum(device,voice,losses)
@@ -182,7 +190,9 @@ def project_waves(performance, target_chip, clock, reserved=(), *, force=False, 
                 else: emit(at,0xb4+target%3,0,'unknown pitch mute',target//3)
                 continue
             level=_amplitude(unit,device,curve_value(unit.volume_curve,at))
+            rearticulate=started and at in score_boundaries
             if target_chip=='opm':
+                if rearticulate:emit(at,8,target,'score boundary gate end',order=-1)
                 kc,kf,_=opm_pitch(hz,clock,clamp=True)
                 emit(at,0x20+target,0xc7,'additive voice stereo')
                 emit(at,0x38+target,0,'disable LFO')
@@ -194,7 +204,9 @@ def project_waves(performance, target_chip, clock, reserved=(), *, force=False, 
                                       (0x80,31),(0xa0,0),(0xc0,0),(0xe0,15)):
                         emit(at,reg+offset,value,'wave spectrum and musical volume')
                 if not started:emit(at,8,0x78|target,'musical gate start')
+                elif rearticulate:emit(at,8,0x78|target,'score boundary gate start')
             elif target_chip=='opl3':
+                if rearticulate:gate_off_opl3(at,'score boundary gate end',-1)
                 block,fnum=_opl3_pitch(hz,clock);last_pitch=(block,fnum)
                 for slot,(harmonic,amplitude) in enumerate(zip(spectrum.harmonics,spectrum.amplitudes)):
                     ch=target+slot//2;off=_opl3_offsets[ch%9]+3*(slot%2)
@@ -216,6 +228,7 @@ def project_waves(performance, target_chip, clock, reserved=(), *, force=False, 
                     emit_opl3(at,ch,0xa0+ch%9,fnum&255,'musical pitch')
                     emit_opl3(at,ch,0xb0+ch%9,(block<<2)|(fnum>>8)|0x20,'musical pitch and gate')
             elif target_chip=='y8950':
+                if rearticulate:gate_off_y8950(at,'score boundary gate end',-1)
                 block,fnum=_y8950_pitch(hz,clock);last_pitch=(block,fnum)
                 for bank,(harmonic,amplitude) in enumerate(zip(spectrum.harmonics,spectrum.amplitudes)):
                     ch=target+bank;off=_y8950_offsets[ch]
@@ -241,6 +254,7 @@ def project_waves(performance, target_chip, clock, reserved=(), *, force=False, 
                 from opm_target_vgm import _opna_pitch
                 block,fnum,*_=_opna_pitch(hz,clock)
                 ch,port=target%3,target//3
+                if rearticulate:emit(at,0x28,ch|(4 if port else 0),'score boundary gate end',port,order=-1)
                 emit(at,0xb0+ch,7,'additive voice',port)
                 emit(at,0xb4+ch,0xc0,'additive stereo',port)
                 emit(at,0xa4+ch,(block<<3)|(fnum>>8),'musical pitch high atomic',port)
@@ -251,6 +265,7 @@ def project_waves(performance, target_chip, clock, reserved=(), *, force=False, 
                                       (0x50,31),(0x60,0),(0x70,0),(0x80,15),(0x90,0)):
                         emit(at,reg+offset,value,'wave spectrum and musical volume',port)
                 if not started:emit(at,0x28,0xf0|ch|(4 if port else 0),'musical gate start')
+                elif rearticulate:emit(at,0x28,0xf0|ch|(4 if port else 0),'score boundary gate start')
             started=True
         if (unit.end_sample==performance.end_sample and performance.song_loop_sample is not None
             and dict(unit.parameters).get('termination','source_observation_end') in ('observation_end','source_observation_end')):

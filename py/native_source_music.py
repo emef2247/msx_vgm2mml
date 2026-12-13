@@ -289,7 +289,24 @@ def _legacy_performances(source,root,stem,performances,opll_segments,raw):
     return tuple(performances),opll_segments
 
 
-def _legacy_units(builder,performances):
+def _gate_score_boundaries(performance,gate,start,stop):
+    """Interior score-partition boundaries of one audibility gate.
+
+    The score layer's Boundary records stay auxiliary evidence on
+    the gate unit; the unit itself is not redefined.  A boundary at
+    a gate edge coincides with the unit's own start or the next
+    unit's start, so only strictly interior positions are carried.
+    """
+    indices=set(gate.segment_indices);merged={}
+    for boundary in performance.boundaries:
+        if boundary.channel!=gate.channel or boundary.segment_index not in indices:continue
+        at=boundary.source_sample
+        if at is None or not start<at<stop:continue
+        merged[at]=tuple(dict.fromkeys(merged.get(at,())+tuple(boundary.reasons)))
+    return tuple(sorted(merged.items()))
+
+
+def _legacy_units(builder,performances,score_boundaries=False):
     for performance in performances:
         chip=performance.chip
         if not performance.gates:continue
@@ -314,11 +331,14 @@ def _legacy_units(builder,performances):
                         ('mode',row.mode),('hardware_envelope',bool(row.envelope_enabled)),
                         ('envelope_shape',row.envelope_shape if row.envelope_enabled else None))
                     voice=builder.voice(device,'tone',parameters);_add_curve(voices,at,voice)
+                parameters=(('source_gate_ids',(gate.gate_id,)),('boundary_origin','inferred_source_audibility_gate'))
+                if score_boundaries:
+                    attached=_gate_score_boundaries(performance,gate,start,stop)
+                    if attached:parameters+=(('score_boundaries',attached),)
                 builder.units.append(NativeUnit(f'{device.device_id}:tone:{channel}:unit:{index}',device.device_id,
                     'tone',channel,start,stop,tuple(pitches),tuple(volumes),tuple(voices),
                     builder.control_ids(device,'tone',channel,start,stop),tuple(gate.segment_indices),
-                    'unpitched' if chip=='psg' and rows[0].mode==2 else 'melody',
-                    (('source_gate_ids',(gate.gate_id,)),('boundary_origin','inferred_source_audibility_gate'))))
+                    'unpitched' if chip=='psg' and rows[0].mode==2 else 'melody',parameters))
 
 
 def _opll(builder):
@@ -723,18 +743,27 @@ def _patterns(units,root,stem,end_sample):
     return tuple(patterns),tuple(artifacts)
 
 
-def build_native_performance(source,outdir,stem=None,legacy_performances=(),legacy_opll_segments=None):
-    """Build source-native musical structure with reversible control evidence."""
+def build_native_performance(source,outdir,stem=None,legacy_performances=(),legacy_opll_segments=None,
+                             legacy_score_boundaries=False):
+    """Build source-native musical structure with reversible control evidence.
+
+    With legacy_score_boundaries, articulation boundaries judged at
+    segment resolution (the PSG/SCC score layer's partition, and the
+    equivalent segment-state judgments for NES APU/FDS and HuC6280
+    wave gates) are carried on the gate units as auxiliary
+    'score_boundaries' evidence for target projections; the default
+    keeps the established unit parameters unchanged.
+    """
     root=Path(outdir);root.mkdir(parents=True,exist_ok=True)
     stem=('source' if isinstance(source,(bytes,bytearray,memoryview)) else Path(source).stem) if stem is None else stem
     bundle=analyze_source(source,root,stem)
     builder=_Builder(bundle);builder.commands()
     if any(e.command==0xb9 for e in bundle['events']):
         from native_huc6280 import add_units
-        add_units(builder,root,stem)
+        add_units(builder,root,stem,score_boundaries=legacy_score_boundaries)
     if any(e.command==0xb4 for e in bundle['events']):
         from native_nesapu import add_units
-        add_units(builder,root,stem)
+        add_units(builder,root,stem,score_boundaries=legacy_score_boundaries)
     for chip in ('opm','opna','opn2','opn'):builder.fm(chip)
     if any(d.chip=='opn2' for d in builder.devices.values()):
         from native_pcm import add_opn2_pcm
@@ -747,7 +776,7 @@ def build_native_performance(source,outdir,stem=None,legacy_performances=(),lega
         add_segapcm_pcm(builder)
     builder.dcsg()
     performances,_=_legacy_performances(bundle,root,stem,legacy_performances,legacy_opll_segments,bundle['raw'])
-    _legacy_units(builder,performances);_opll(builder);_y8950(builder);_ymf262(builder);_opna_aux(builder);_opn_aux(builder)
+    _legacy_units(builder,performances,score_boundaries=legacy_score_boundaries);_opll(builder);_y8950(builder);_ymf262(builder);_opna_aux(builder);_opn_aux(builder)
     membership=defaultdict(list)
     for unit in builder.units:
         for identity in unit.control_ids:membership[identity].append(unit.unit_id)
