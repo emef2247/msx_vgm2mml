@@ -744,15 +744,17 @@ def _patterns(units,root,stem,end_sample):
 
 
 def build_native_performance(source,outdir,stem=None,legacy_performances=(),legacy_opll_segments=None,
-                             legacy_score_boundaries=False):
+                             legacy_score_boundaries=True):
     """Build source-native musical structure with reversible control evidence.
 
-    With legacy_score_boundaries, articulation boundaries judged at
-    segment resolution (the PSG/SCC score layer's partition, and the
-    equivalent segment-state judgments for NES APU/FDS and HuC6280
-    wave gates) are carried on the gate units as auxiliary
-    'score_boundaries' evidence for target projections; the default
-    keeps the established unit parameters unchanged.
+    Articulation boundaries judged at segment resolution (the PSG/SCC
+    score layer's partition, and the equivalent segment-state judgments
+    for NES APU/FDS and HuC6280 wave gates) are carried on the gate
+    units as auxiliary 'score_boundaries' evidence for target
+    projections.  Only those source paths judge boundaries, so other
+    sources are unaffected.  Pass legacy_score_boundaries=False to
+    keep the established unit parameters unchanged (the behaviour
+    before the boundaries became the default).
     """
     root=Path(outdir);root.mkdir(parents=True,exist_ok=True)
     stem=('source' if isinstance(source,(bytes,bytearray,memoryview)) else Path(source).stem) if stem is None else stem

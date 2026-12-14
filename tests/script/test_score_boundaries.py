@@ -104,10 +104,11 @@ class LegacyUnitBoundaryTests(unittest.TestCase):
         self.assertEqual(dict(carried[0].parameters)['score_boundaries'],
                          ((1470, ('pitch_write', 'settings_change')),))
 
-    def test_fixture_build_attaches_boundaries_only_when_enabled(self):
+    def test_fixture_build_attaches_boundaries_by_default(self):
         source = ROOT / 'tests' / 'fixtures' / 'public' / 'psg_scc' / '001' / 'psg_scc_001.vgm'
         with tempfile.TemporaryDirectory() as folder:
-            legacy = build_native_performance(source, folder, 'legacy')
+            legacy = build_native_performance(
+                source, folder, 'legacy', legacy_score_boundaries=False)
             self.assertFalse(any('score_boundaries' in dict(u.parameters)
                                  for u in legacy.units))
             carried = build_native_performance(
@@ -119,6 +120,13 @@ class LegacyUnitBoundaryTests(unittest.TestCase):
             self.assertEqual(
                 [(u.unit_id, u.start_sample, u.end_sample) for u in legacy.units],
                 [(u.unit_id, u.start_sample, u.end_sample) for u in carried.units])
+            # The default build is the carried build.
+            default = build_native_performance(source, folder, 'default')
+            self.assertEqual(
+                [dict(u.parameters).get('score_boundaries')
+                 for u in default.units],
+                [dict(u.parameters).get('score_boundaries')
+                 for u in carried.units])
 
 
 def wave_performance(with_boundaries):
