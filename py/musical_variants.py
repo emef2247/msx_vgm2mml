@@ -678,8 +678,14 @@ def project_variant(performance, profile, *, force=False, dcsg_gain=.25, opna_la
     if assets and pcm_auxiliary=='misato':
         if not force:raise ValueError('Misato has no ADPCM unit (use --force to omit the PCM content)')
         losses['pcm_content_omitted_no_misato_destination']+=len(assets)
+    elif assets and pcm_auxiliary is None:
+        # Plain SFG01 profiles have no PCM destination either
+        # (owner, 2026-12-13): like Misato and OPL3, the PCM
+        # content is an explicit omission under --force only,
+        # not a reason to fail the whole profile.
+        if not force:raise ValueError('SFG01 has no PCM destination (use --force to omit the PCM content)')
+        losses['pcm_content_omitted_no_sfg01_destination']+=len(assets)
     elif assets:
-        if pcm_auxiliary is None:raise ValueError('PCM source requires sfg01_makoto or sfg01_msxaudio')
         if pcm_lanes and not rhythm_pcm:
             lane_stats=[];lane_prefixes=[]
             for lane_index,((lane_target,lane_instance),lane_perf) in enumerate(zip(pcm_lanes,_split_pcm_assets(pcm_performance,len(pcm_lanes)))):
