@@ -396,9 +396,19 @@ def _project_opl3(performance, *, force=False, dcsg_gain=.25,
         # fallback here, so exceeding the budget is an explicit
         # omission under --force only.
         from musical_wave_target import project_waves
+        # The opl3 profile renders wave voices without score
+        # boundaries (owner, 2026-12-16): on APU sources a boundary
+        # can land within a frame of a gate edge and shred the gate
+        # into sub-frame slivers, and the YMF262 EG makes every such
+        # re-articulation audible as crackle (SMB3_01: 256 of 516
+        # gates under one frame, shortest 1 sample).  The same
+        # slivers pass unnoticed on the OPM / OPNA bases, so the
+        # exemption follows the chip: every YMF262 projection (this
+        # profile and the opl3 layer of the layered stack) drops
+        # them, and all other projections keep them.
         wave_rows,wave_losses,wave_allocation=project_waves(performance,'opl3',14318180,
             reserved=scc_used,force=True,
-            chips=tuple(sorted(wave_chips)))
+            chips=tuple(sorted(wave_chips)),score_boundaries=False)
         if wave_losses.get('wave_channel_capacity_units_omitted') and not force:
             raise ValueError('Waveform voices exceed OPL3 FM capacity (use --force for explicit omission)')
         rows.extend(wave_rows);losses.update(wave_losses)
@@ -480,9 +490,13 @@ def _project_opl3_layer(performance, *, force=False, include_psg=False):
     wave_chips={'nesapu','huc6280','scc'}&present
     if include_psg and 'psg' in present:wave_chips.add('psg')
     if wave_chips:
+        # The exemption follows the chip, not the profile name
+        # (owner, 2026-12-16): the YMF262 layer renders wave voices
+        # without score boundaries, as in the opl3 base profile;
+        # the layered stack's other layers keep them.
         wave_rows,wave_losses,wave_allocation=project_waves(performance,'opl3',14318180,
             reserved=scc_used,force=True,
-            chips=tuple(sorted(wave_chips)))
+            chips=tuple(sorted(wave_chips)),score_boundaries=False)
         if wave_losses.get('wave_channel_capacity_units_omitted') and not force:
             raise ValueError('Waveform voices exceed OPL3 FM capacity (use --force for explicit omission)')
         rows.extend(wave_rows);losses.update(wave_losses)

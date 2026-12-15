@@ -16,6 +16,13 @@ pitch_write is any interior period/frequency change, settings_change
 a duty or waveform change, and volume_rise a level rise under the
 channel's immediate level control (constant volume, fixed gain, or
 the HuC effective level); envelope motion is not an articulation.
+
+Exception (owner, 2026-12-16): the YMF262 projections -- the opl3
+profile and the opl3 layer of the layered stack -- render wave
+voices without the boundaries.  On APU sources a boundary can land
+within a frame of a gate edge and shred the gate into sub-frame
+slivers, which the YMF262 EG makes audible as crackle; the OPM /
+OPNA projections keep the re-articulations.
 """
 from pathlib import Path
 import sys
@@ -189,6 +196,42 @@ class WaveRearticulationTests(unittest.TestCase):
                 rows, _, _ = project_waves(wave_performance(False), chip, clock,
                                            force=True)
                 self.assertEqual(self.boundary_rows(rows), [])
+
+    def test_suppressed_projection_matches_legacy(self):
+        # project_waves(score_boundaries=False) renders a carried
+        # performance exactly as the legacy (boundary-free) one.
+        for chip, clock in (('opm', 3579545), ('opl3', 14318180)):
+            with self.subTest(chip=chip):
+                suppressed, _, _ = project_waves(
+                    wave_performance(True), chip, clock, force=True,
+                    score_boundaries=False)
+                legacy, _, _ = project_waves(
+                    wave_performance(False), chip, clock, force=True)
+                self.assertEqual(suppressed, legacy)
+                self.assertEqual(self.boundary_rows(suppressed), [])
+
+
+class Ymf262ProfileExemptionTests(unittest.TestCase):
+    """The opl3 profile ignores the boundaries; layered drops them
+    only on its YMF262 layer (owner, 2026-12-16)."""
+
+    def project(self, profile, with_boundaries):
+        from musical_variants import project_variant
+        rows, _, _, _ = project_variant(wave_performance(with_boundaries),
+                                        profile, force=True)
+        return rows
+
+    def test_opl3_profile_matches_legacy(self):
+        self.assertEqual(self.project('opl3', True),
+                         self.project('opl3', False))
+
+    def test_layered_keeps_boundaries_off_the_ymf262_layer(self):
+        rows = self.project('layered', True)
+        boundary = [r for r in rows if 'score boundary' in r['reason']]
+        self.assertTrue(boundary)
+        self.assertFalse(any(r['command'][0] in (0x5e, 0x5f)
+                             for r in boundary))
+        self.assertNotEqual(rows, self.project('layered', False))
 
 
 sys.path.insert(0, str(Path(__file__).parent))
