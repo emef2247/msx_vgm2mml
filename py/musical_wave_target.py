@@ -163,8 +163,8 @@ def project_waves(performance, target_chip, clock, reserved=(), *, force=False, 
         # target EG restarts where the score partition starts a new
         # note.  No such evidence exists in legacy performances.
         # A caller may suppress them for a target whose EG makes
-        # sub-frame re-articulations audible (the opl3 profile:
-        # see _project_opl3 in musical_variants).
+        # sub-frame re-articulations audible (the YMF262 and Y8950
+        # projections: see musical_variants).
         boundaries={at for at,_ in dict(unit.parameters).get('score_boundaries',())
             if unit.start_sample<at<unit.end_sample} if score_boundaries else set()
         for at in sorted(set(times(unit))|boundaries):

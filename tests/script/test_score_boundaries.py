@@ -17,12 +17,15 @@ a duty or waveform change, and volume_rise a level rise under the
 channel's immediate level control (constant volume, fixed gain, or
 the HuC effective level); envelope motion is not an articulation.
 
-Exception (owner, 2026-12-16): the YMF262 projections -- the opl3
+Exceptions (owner, 2026-12-16): the YMF262 projections -- the opl3
 profile and the opl3 layer of the layered stack -- render wave
 voices without the boundaries.  On APU sources a boundary can land
 within a frame of a gate edge and shred the gate into sub-frame
 slivers, which the YMF262 EG makes audible as crackle; the OPM /
-OPNA projections keep the re-articulations.
+OPNA projections keep the re-articulations.  The Y8950 projections
+-- the msxaudio profile and the y8950 layer of the layered stack --
+are exempt for the same reason: with the boundaries the phrase
+tails drag on the chip.
 """
 from pathlib import Path
 import sys
@@ -200,7 +203,8 @@ class WaveRearticulationTests(unittest.TestCase):
     def test_suppressed_projection_matches_legacy(self):
         # project_waves(score_boundaries=False) renders a carried
         # performance exactly as the legacy (boundary-free) one.
-        for chip, clock in (('opm', 3579545), ('opl3', 14318180)):
+        for chip, clock in (('opm', 3579545), ('opl3', 14318180),
+                            ('y8950', 3579545)):
             with self.subTest(chip=chip):
                 suppressed, _, _ = project_waves(
                     wave_performance(True), chip, clock, force=True,
@@ -211,7 +215,7 @@ class WaveRearticulationTests(unittest.TestCase):
                 self.assertEqual(self.boundary_rows(suppressed), [])
 
 
-class Ymf262ProfileExemptionTests(unittest.TestCase):
+class ExemptProfileTests(unittest.TestCase):
     """The opl3 profile ignores the boundaries; layered drops them
     only on its YMF262 layer (owner, 2026-12-16)."""
 
@@ -229,7 +233,7 @@ class Ymf262ProfileExemptionTests(unittest.TestCase):
         rows = self.project('layered', True)
         boundary = [r for r in rows if 'score boundary' in r['reason']]
         self.assertTrue(boundary)
-        self.assertFalse(any(r['command'][0] in (0x5e, 0x5f)
+        self.assertFalse(any(r['command'][0] in (0x5e, 0x5f, 0x5c)
                              for r in boundary))
         self.assertNotEqual(rows, self.project('layered', False))
 
@@ -253,6 +257,36 @@ def built_units(raw, score_boundaries):
 
 def boundaries_of(unit):
     return dict(unit.parameters).get('score_boundaries')
+
+
+class MsxaudioProfileExemptionTests(unittest.TestCase):
+    """The msxaudio profile renders a boundary-carrying NES APU
+    performance exactly as the legacy one; sfg01 keeps the
+    re-articulations (owner, 2026-12-16)."""
+
+    def build(self, raw, score_boundaries):
+        folder = tempfile.mkdtemp()
+        source = Path(folder) / 'source.vgm'
+        source.write_bytes(raw)
+        return build_native_performance(
+            source, Path(folder) / 'out', 'source',
+            legacy_score_boundaries=score_boundaries)
+
+    def test_msxaudio_matches_legacy_sfg01_does_not(self):
+        from musical_variants import project_variant
+        # duty 2, constant volume 8, raised to 12 mid-gate
+        raw = nes_vgm(nes_write(21, 1) + nes_write(0, 0x98)
+                      + nes_write(2, 253) + nes_write(3, 1 << 3)
+                      + nes_wait(22050) + nes_write(0, 0x9c)
+                      + nes_wait(22050))
+        carried = self.build(raw, True)
+        legacy = self.build(raw, False)
+        rows_on, _, _, _ = project_variant(carried, 'msxaudio', force=True)
+        rows_off, _, _, _ = project_variant(legacy, 'msxaudio', force=True)
+        self.assertEqual(rows_on, rows_off)
+        sfg01_on, _, _, _ = project_variant(carried, 'sfg01', force=True)
+        self.assertTrue(any('score boundary' in r['reason']
+                            for r in sfg01_on))
 
 
 class NesApuBoundaryTests(unittest.TestCase):
