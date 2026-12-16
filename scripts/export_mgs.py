@@ -139,6 +139,8 @@ def build_parser():
                         help=argparse.SUPPRESS)
     parser.add_argument('--score-boundaries', action='store_true',
                         help=argparse.SUPPRESS)
+    parser.add_argument('--no-score-boundaries', action='store_true',
+                        help=argparse.SUPPRESS)
     parser.add_argument('--libkss-module', type=Path,
                         help='Explicit libkss-js entry point for MGS export')
     return parser
@@ -219,8 +221,11 @@ def _update_song_variants(path, relative, package, output, args):
         from native_source_music import build_native_performance
         from musical_variants import export_variants
         build_options = {}
-        if getattr(args, 'score_boundaries', False):
-            build_options['legacy_score_boundaries'] = True
+        # Score boundaries are the default build behaviour now;
+        # --score-boundaries stays accepted for compatibility and
+        # --no-score-boundaries restores the legacy build.
+        if getattr(args, 'no_score_boundaries', False):
+            build_options['legacy_score_boundaries'] = False
         performance = build_native_performance(path, stage_root / 'native', stem,
                                                **build_options)
         summaries = export_variants(performance, stage_root, stem, force=args.force,

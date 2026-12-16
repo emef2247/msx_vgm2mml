@@ -80,7 +80,7 @@ def _spectrum(device, voice, losses):
 
 
 def project_waves(performance, target_chip, clock, reserved=(), *, force=False, include_psg=False,
-                  chips=None):
+                  chips=None, score_boundaries=True):
     devices = {d.device_id:d for d in performance.devices}
     voices = {v.voice_id:v for v in performance.voices}
     if chips is None:
@@ -162,9 +162,12 @@ def project_waves(performance, target_chip, clock, reserved=(), *, force=False, 
         # the same sample with the carried curve state -- so the
         # target EG restarts where the score partition starts a new
         # note.  No such evidence exists in legacy performances.
-        score_boundaries={at for at,_ in dict(unit.parameters).get('score_boundaries',())
-            if unit.start_sample<at<unit.end_sample}
-        for at in sorted(set(times(unit))|score_boundaries):
+        # A caller may suppress them for a target whose EG makes
+        # sub-frame re-articulations audible (the YMF262 and Y8950
+        # projections: see musical_variants).
+        boundaries={at for at,_ in dict(unit.parameters).get('score_boundaries',())
+            if unit.start_sample<at<unit.end_sample} if score_boundaries else set()
+        for at in sorted(set(times(unit))|boundaries):
             voice=voices.get(curve_value(unit.voice_curve,at))
             identity=voice.voice_id if voice else device.chip
             if identity not in spectra:spectra[identity]=_spectrum(device,voice,losses)
@@ -190,7 +193,7 @@ def project_waves(performance, target_chip, clock, reserved=(), *, force=False, 
                 else: emit(at,0xb4+target%3,0,'unknown pitch mute',target//3)
                 continue
             level=_amplitude(unit,device,curve_value(unit.volume_curve,at))
-            rearticulate=started and at in score_boundaries
+            rearticulate=started and at in boundaries
             if target_chip=='opm':
                 if rearticulate:emit(at,8,target,'score boundary gate end',order=-1)
                 kc,kf,_=opm_pitch(hz,clock,clamp=True)

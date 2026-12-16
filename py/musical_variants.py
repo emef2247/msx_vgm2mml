@@ -314,10 +314,15 @@ def _project_msxaudio(performance, *, force=False, dcsg_gain=.25,
         # bases.  Nine FM channels take two four-carrier voices.
         # A waveform lane has no native fallback here, so exceeding
         # the budget is an explicit omission under --force only.
+        # The Y8950 renders the wave voices without score
+        # boundaries (owner, 2026-12-16): with them, the phrase
+        # tails drag on the chip -- the sustained flat windows in
+        # the audible span fell from about 63% to about 43% when
+        # the boundaries were dropped in the owner's A/B.
         from musical_wave_target import project_waves
         wave_rows,wave_losses,wave_allocation=project_waves(performance,'y8950',3579545,
             reserved=set(allocation.values()),force=True,
-            chips=tuple(sorted(wave_chips)))
+            chips=tuple(sorted(wave_chips)),score_boundaries=False)
         if wave_losses.get('wave_channel_capacity_units_omitted') and not force:
             raise ValueError('Waveform voices exceed Y8950 FM capacity (use --force for explicit omission)')
         rows.extend(wave_rows);losses.update(wave_losses)
@@ -396,9 +401,19 @@ def _project_opl3(performance, *, force=False, dcsg_gain=.25,
         # fallback here, so exceeding the budget is an explicit
         # omission under --force only.
         from musical_wave_target import project_waves
+        # The opl3 profile renders wave voices without score
+        # boundaries (owner, 2026-12-16): on APU sources a boundary
+        # can land within a frame of a gate edge and shred the gate
+        # into sub-frame slivers, and the YMF262 EG makes every such
+        # re-articulation audible as crackle (SMB3_01: 256 of 516
+        # gates under one frame, shortest 1 sample).  The same
+        # slivers pass unnoticed on the OPM / OPNA bases, so the
+        # exemption follows the chip: every YMF262 projection (this
+        # profile and the opl3 layer of the layered stack) drops
+        # them, and all other projections keep them.
         wave_rows,wave_losses,wave_allocation=project_waves(performance,'opl3',14318180,
             reserved=scc_used,force=True,
-            chips=tuple(sorted(wave_chips)))
+            chips=tuple(sorted(wave_chips)),score_boundaries=False)
         if wave_losses.get('wave_channel_capacity_units_omitted') and not force:
             raise ValueError('Waveform voices exceed OPL3 FM capacity (use --force for explicit omission)')
         rows.extend(wave_rows);losses.update(wave_losses)
@@ -480,9 +495,13 @@ def _project_opl3_layer(performance, *, force=False, include_psg=False):
     wave_chips={'nesapu','huc6280','scc'}&present
     if include_psg and 'psg' in present:wave_chips.add('psg')
     if wave_chips:
+        # The exemption follows the chip, not the profile name
+        # (owner, 2026-12-16): the YMF262 layer renders wave voices
+        # without score boundaries, as in the opl3 base profile;
+        # the layered stack's other layers keep them.
         wave_rows,wave_losses,wave_allocation=project_waves(performance,'opl3',14318180,
             reserved=scc_used,force=True,
-            chips=tuple(sorted(wave_chips)))
+            chips=tuple(sorted(wave_chips)),score_boundaries=False)
         if wave_losses.get('wave_channel_capacity_units_omitted') and not force:
             raise ValueError('Waveform voices exceed OPL3 FM capacity (use --force for explicit omission)')
         rows.extend(wave_rows);losses.update(wave_losses)
@@ -521,9 +540,13 @@ def _project_y8950_layer(performance, *, force=False, include_psg=False):
     wave_chips={'nesapu','huc6280'}&present
     if include_psg and 'psg' in present:wave_chips.add('psg')
     if wave_chips:
+        # The exemption follows the chip (owner, 2026-12-16): the
+        # Y8950 layer renders wave voices without score boundaries,
+        # as in the msxaudio base profile; the layered stack's
+        # other layers keep them.
         wave_rows,wave_losses,wave_allocation=project_waves(performance,'y8950',3579545,
             reserved=set(allocation.values()),force=True,
-            chips=tuple(sorted(wave_chips)))
+            chips=tuple(sorted(wave_chips)),score_boundaries=False)
         if wave_losses.get('wave_channel_capacity_units_omitted') and not force:
             raise ValueError('Waveform voices exceed Y8950 FM capacity (use --force for explicit omission)')
         rows.extend(wave_rows);losses.update(wave_losses)
