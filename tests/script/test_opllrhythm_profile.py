@@ -7,7 +7,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path[:0] = [str(ROOT / 'py')]
 from native_music import (NativeDevice, NativePercussion,
                           NativePerformance, NativeUnit, NativeVoice)
-from musical_variants import project_variant
+from musical_variants import _is_init, project_variant
 
 
 def performance():
@@ -40,12 +40,15 @@ class OpllRhythmProfileTests(unittest.TestCase):
         # The melody is consumed by the FM projection, not re-emitted
         # natively: no OPLL instrument/volume write for channel 0.
         self.assertFalse(any(r['command'][0] == 0x51
-                             and r['command'][1] == 0x30 for r in rows))
-        # FM melody sounds, and no FM rhythm: the YM2151 noise
-        # register is never written.
+                             and r['command'][1] == 0x30
+                             and not _is_init(r) for r in rows))
+        # FM melody sounds, and no FM rhythm: the music never
+        # writes the YM2151 noise register (the init zeroes it,
+        # which is preparation, not a drum).
         self.assertTrue(any(r['command'][0] == 0x54 for r in rows))
         self.assertFalse(any(r['command'][0] == 0x54
-                             and r['command'][1] == 0x0F for r in rows))
+                             and r['command'][1] == 0x0F
+                             and not _is_init(r) for r in rows))
 
     def test_sfg01_still_projects_rhythm_to_fm(self):
         rows, prefix, losses, plan = project_variant(

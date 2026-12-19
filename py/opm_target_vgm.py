@@ -81,7 +81,7 @@ from psg_scc_opm import opm_pitch
 from native_imports.opm import KC_NOTES, register_channel
 from native_imports.source import analyze_source
 from opn2_target_vgm import (OPM4MHZ_CLOCK, OPNA_CLOCK, TARGET_CLOCK,
-                             write_vgm)
+                             _record_preparation, write_vgm)
 
 
 # OPNA LFO rates at the 8 MHz cartridge clock (Hz), render-derived
@@ -803,19 +803,21 @@ def convert(source, outdir, *, force=False, layered=False, target='makoto',
         writer.writeheader()
         writer.writerows(main_rows)
     target_file = outdir / f'{stem}.target.vgm'
-    write_vgm(main_rows, target_file, end=bundle['source_end_sample'],
+    preparation = write_vgm(main_rows, target_file, end=bundle['source_end_sample'],
               loop_start=loop_start, loop_event_id=loop_event_id,
               opm_clock=TARGET_CLOCK if target == 'makoto' else stamp)
     layer_target, layer_target_writes = None, 0
+    layer_preparation = None
     if layered:
         layer_rows = sorted(layer_passthrough + projection,
                             key=lambda r: (r['source_vgmticks'],
                                            r.get('sort_rank', 1)))
         layer_target = outdir / f'{stem}.layer.target.vgm'
-        write_vgm(layer_rows, layer_target, end=bundle['source_end_sample'],
+        layer_preparation = write_vgm(layer_rows, layer_target, end=bundle['source_end_sample'],
                   loop_start=loop_start, loop_event_id=loop_event_id,
                   opm_clock=TARGET_CLOCK)
         layer_target_writes = len(layer_rows)
+    _record_preparation(losses, preparation, layer_preparation)
     summary = dict(
         source=str(source), source_sha256=bundle['source_sha256'],
         active_chips=list(bundle['active_chips']),
@@ -836,7 +838,8 @@ def convert(source, outdir, *, force=False, layered=False, target='makoto',
         layered=layered,
         layer_target_vgm=(layer_target.name if layer_target else None),
         layer_target_writes=layer_target_writes,
-        losses=losses,
+        losses=losses, preparation=preparation,
+        layer_preparation=layer_preparation,
         loop=dict(status=loop.get('status'), start_sample=loop_start))
     (outdir / f'{stem}.opm_target.json').write_text(
         json.dumps(summary, indent=2) + '\n', encoding='utf-8')

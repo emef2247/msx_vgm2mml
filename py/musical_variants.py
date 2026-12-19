@@ -10,6 +10,9 @@ from pathlib import Path
 import struct
 
 from musical_wave_target import project_waves, project_psg_opll
+import fm_init as _fm_init
+from fm_init import COMMAND_CHIP as _COMMAND_CHIP
+from fm_init import RESYNC_DUMMY as _RESYNC_DUMMY
 
 # Keeping a real chip in the mix exists only in the layered form
 # (owner, 2026-11-22): the per-base scc_* / psg_* compositions are
@@ -65,19 +68,110 @@ CLOCKS = {0x54:(0x30,3579545),0x56:(0x48,8000000),0x57:(0x48,8000000),
           0x5e:(0x5c,14318180),0x5f:(0x5c,14318180)}
 # Variant volume offsets in TL steps (0.75 dB each, positive =
 # quieter), set by the hidden --v-offset-* export options.  The
-# rhythm defaults carry the owner's cartridge level correction of
-# 2026-11-21 (30 steps, about -22.5 dB); the fitted preset JSONs
-# are never edited for level adjustments.
-DEFAULT_VOLUME_OFFSETS = {'opm_melody': 0, 'opm_rhythm': 30,
-                          'opna_melody': 0, 'opna_rhythm': 30}
+# fitted preset JSONs are never edited for level adjustments.
+# All three rhythm lanes carried the owner's cartridge level
+# correction of 2026-11-21 (30 steps, about -22.5 dB) until he
+# removed it lane by lane on 2026-12-19: first the derived PCM
+# rhythm, after Alest202's drums-and-bass intro came out far too
+# quiet on Makoto, then the Misato rhythm unit, which still sat
+# too quiet beside the uncorrected PCM, then the SFG-01 FM
+# one-shots ("the same for SFG").  Faithful means no correction
+# in either direction, so nothing is lifted above the source to
+# compensate either.  Each lane keeps its own offset even now
+# that all three sit at 0, because the levels were decided
+# separately and 30 on one hidden option must be able to restore
+# one lane without moving the others.  The OPL3 rhythm unit
+# joins them with its own, smaller pull removed the same day
+# (16 steps, about -12 dB, from 2026-11-24; see
+# musical_opl3_target), so its restore value is 16, not 30.
+DEFAULT_VOLUME_OFFSETS = {'opm_melody': 0, 'opm_rhythm': 0,
+                          'opna_melody': 0, 'opna_rhythm': 0,
+                          'pcm_rhythm': 0, 'opl3_rhythm': 0}
 
 
 def _volume_offsets(volume_offsets):
     return {**DEFAULT_VOLUME_OFFSETS, **(volume_offsets or {})}
 
 
+# File-head initialization: fm_init decides the content and the
+# pacing for every VGM writer, so this writer and
+# opn2_target_vgm.write_vgm cannot drift apart.  What stays here
+# is the row shape -- which sections this route carries, in which
+# order, and how the music shifts behind them.
+# Preparation order before the OPL3, which always closes it (see
+# _pace_init).  A section with no rows simply does not appear.
+_INIT_ORDER=('opll','psg','scc','opm','opna','y8950','y8950_2')
+
+def _is_init(row):
+    return bool(row.get('opl3_init') or row.get('fm_init'))
+
+def _init_rows(chip,commands,reason,**extra):
+    # The rows carry ``fm_init`` and keep musical sample 0 here;
+    # the writer paces them into the preparation before musical
+    # zero, so the builders decide content only, not timing.
+    return [dict(sample=0,order=-4,fm_init=chip,command=command,
+                 unit_id='',device_id='',source_indices=(),reason=reason,
+                 **extra) for command in commands]
+
+def _pace_init(rows):
+    """Place every chip's init before musical zero; return its length.
+
+    One preparation serves the whole file: the player's own
+    initialization drains once, two resync dummies follow (see
+    fm_init), and then the chips initialize in _INIT_ORDER with
+    the OPL3 last, one write per millisecond.  The OPL3 goes
+    last on purpose -- its final 104h keeping 50 ms of quiet
+    and then meeting the music is the exact form measured
+    working on hardware, so a layered file does not invent a
+    new shape for it, whatever other chips join the preparation
+    ahead of it.  Every other row shifts by the preparation's
+    length, so musical times and the loop point keep their
+    meaning relative to musical zero.
+
+    A file whose projections never asked for four-op pairs still
+    ends its OPL3 init with an explicit 104h=0, which keeps the
+    shape the same whatever the song uses.
+    """
+    sections=[]
+    for chip in _INIT_ORDER:
+        section=[row for row in rows if row.get('fm_init')==chip]
+        if section:sections.append((chip,section))
+    opl3=[row for row in rows if row.get('opl3_init')]
+    if opl3:
+        opl3.sort(key=lambda row:row.get('order',0))
+        if not any(row.get('order')==-3 for row in opl3):
+            mask=dict(sample=0,order=-3,opl3_init=True,
+                      command=bytes((0x5f,0x04,0)),unit_id='',device_id='',
+                      source_indices=(),reason='OPL3 four-op pairs off')
+            opl3.append(mask);rows.append(mask)
+        sections.append(('opl3',opl3))
+    if not sections:return 0
+    # The dummies belong to the first chip that initializes;
+    # head mutes for other chips never own them.
+    first=next(name for name,_ in sections if name in _RESYNC_DUMMY)
+    marker=({'opl3_init':True} if first=='opl3' else {'fm_init':first})
+    dummies=[dict(sample=0,order=-5,command=_RESYNC_DUMMY[first],unit_id='',
+                  device_id='',source_indices=(),
+                  reason='receiver resync dummy',**marker)
+             for _ in range(2)]
+    rows.extend(dummies)
+    sequence=dummies+[row for _,section in sections for row in section]
+    chips={_COMMAND_CHIP[row['command'][0]] for row in rows
+           if row['command'][0] in _COMMAND_CHIP}
+    times,cursor=_fm_init.pace([row['command'] for row in sequence],chips,
+                               final_104h=bool(opl3))
+    for row,at in zip(sequence,times):row['sample']=at
+    for row in rows:
+        if not _is_init(row):row['sample']+=cursor
+    return cursor
+
+
 def _write(performance, rows, prefix, path, *, opl3_keyon_wait=0):
     from native_imports.vgm_timing import command_times
+    # Musical zero sits after the file-head preparation, if any;
+    # everything below works in file time.
+    preroll=_pace_init(rows)
+    end_sample=performance.end_sample+preroll
     rows=sorted(rows,key=lambda row:(row['sample'],row.get('order',0)))
     # OPL3 F-number writes are load-bearing as A0/B0 pairs on real
     # hardware: when a channel's B0 is written, its A0 partner at the
@@ -132,7 +226,7 @@ def _write(performance, rows, prefix, path, *, opl3_keyon_wait=0):
                     target=max(target,last_off[chan]+opl3_keyon_wait)
                 nxt=following.get(index)
                 if nxt is not None:target=min(target,nxt)
-                target=min(target,performance.end_sample)
+                target=min(target,end_sample)
                 if target>row['sample']:
                     eff[index]=target
                     partner=pair_partner.get(index)
@@ -147,12 +241,13 @@ def _write(performance, rows, prefix, path, *, opl3_keyon_wait=0):
     body=bytearray(prefix);cursor=0;loop_address=None
     loop=performance.song_loop_sample
     if loop is not None and not 0<=loop<performance.end_sample:raise ValueError('Invalid musical song loop')
+    if loop is not None:loop+=preroll
     def wait(count):
         while count:
             size=min(65535,count);body.extend(b'\x61'+struct.pack('<H',size));count-=size
     def advance(sample):
         nonlocal cursor,loop_address
-        if sample<cursor or sample>performance.end_sample:raise ValueError('Target operation outside musical timeline')
+        if sample<cursor or sample>end_sample:raise ValueError('Target operation outside musical timeline')
         if loop is not None and loop_address is None and cursor<=loop<=sample:
             wait(loop-cursor);cursor=loop;loop_address=256+len(body)
             # A repeat starts with the ending chip state, not the intro's
@@ -160,9 +255,22 @@ def _write(performance, rows, prefix, path, *, opl3_keyon_wait=0):
             cache.clear()
         wait(sample-cursor);cursor=sample
     cache={}
+    music_started=False
     for index in emission:
         row=rows[index]
         advance(eff.get(index,row['sample']))
+        if not music_started and not _is_init(row):
+            music_started=True
+            # Musical zero forgets the preparation, for the same
+            # reason the loop point does: the dedup cache must not
+            # treat the init's values as the music's own state.
+            # The first tick writes its full voices either way, and
+            # a value that happens to repeat the init's -- a muted
+            # TL, a zeroed envelope register -- still reaches the
+            # chip as part of that voice instead of resting on a
+            # write from before musical zero, which is exactly the
+            # write class hardware has been seen to lose.
+            cache.clear()
         row['write_id']=index;row['target_address']=256+len(body)
         command=row['command']
         if command[0]==0x67:
@@ -188,13 +296,13 @@ def _write(performance, rows, prefix, path, *, opl3_keyon_wait=0):
         # writes use 0xac and the header clock carries the VGM
         # dual-chip flag.
         struct.pack_into('<I',header,0x58,3579545|0x40000000)
-    advance(performance.end_sample);body.append(0x66)
-    for offset,value in ((8,0x171),(0x18,performance.end_sample),(0x34,256-0x34)):
+    advance(end_sample);body.append(0x66)
+    for offset,value in ((8,0x171),(0x18,end_sample),(0x34,256-0x34)):
         struct.pack_into('<I',header,offset,value)
     if any(row['command'][0]==0xa0 for row in rows):header[0x78]=0x10
     if loop_address is not None:
         struct.pack_into('<I',header,0x1c,loop_address-0x1c)
-        struct.pack_into('<I',header,0x20,performance.end_sample-loop)
+        struct.pack_into('<I',header,0x20,end_sample-loop)
     raw=header+body
     gd3=bytes.fromhex(dict(performance.metadata).get('gd3_hex',''))
     if gd3:
@@ -202,7 +310,7 @@ def _write(performance, rows, prefix, path, *, opl3_keyon_wait=0):
         struct.pack_into('<I',raw,0x14,len(raw)-0x14);raw.extend(gd3)
     struct.pack_into('<I',raw,4,len(raw)-4)
     framing=tuple(command_times(raw))
-    if not framing or framing[-1].command!=0x66 or framing[-1].vgmticks!=performance.end_sample:
+    if not framing or framing[-1].command!=0x66 or framing[-1].vgmticks!=end_sample:
         raise ValueError('Cartridge VGM timing differs from musical performance')
     path.parent.mkdir(parents=True,exist_ok=True);path.write_bytes(raw)
     return rows
@@ -318,7 +426,9 @@ def _project_msxaudio(performance, *, force=False, dcsg_gain=.25,
         # boundaries (owner, 2026-12-16): with them, the phrase
         # tails drag on the chip -- the sustained flat windows in
         # the audible span fell from about 63% to about 43% when
-        # the boundaries were dropped in the owner's A/B.
+        # the boundaries were dropped in the owner's A/B.  Source
+        # enable-toggle fragments still go, as on every FM wave arm;
+        # the exemption covers score boundaries, not those blips.
         from musical_wave_target import project_waves
         wave_rows,wave_losses,wave_allocation=project_waves(performance,'y8950',3579545,
             reserved=set(allocation.values()),force=True,
@@ -360,23 +470,30 @@ def _project_msxaudio(performance, *, force=False, dcsg_gain=.25,
 
 
 def _project_opl3(performance, *, force=False, dcsg_gain=.25,
-                  pcm_auxiliary=None):
+                  pcm_auxiliary=None, rhythm_tl_offset=0):
     """OPL3 profile: the YMF262 is the primary target.
 
     OPLL voices project through the commercially observed
     conversion table, Y8950 sources re-emit on the OPL3's OPL
     banks and YMF262 sources re-emit natively (4-op pairs
     included).  The chip has no PCM unit.  Waveform voices
-    (SCC, NES APU / FDS, HuC6280) project through the established
-    four-harmonic wave projection (the opl3 arm of
-    musical_wave_target), the same additive algorithm as on the
-    OPM / OPNA bases: one operator per spectrum partial, four
-    2-op channels per voice.  (An earlier route fitted each SCC
-    waveform to a 4-op FM unit plus extra carriers; its coarse
-    candidate family left per-harmonic errors of tens of dB on
-    the chip, so the owner directed the OPL3 SCC route back to
-    the additive algorithm, 2026-11-28.)  Lanes beyond the
-    channel budget are an explicit omission under --force only.
+    (SCC, NES APU / FDS, HuC6280) each take one four-op pair
+    (the opl3 arm of musical_wave_target): algorithm 3, with the
+    component balance, feedback and modulation depth derived
+    from the measured waveform spectrum.  An APU lane doubles
+    onto a pair still free after every lane is placed (WS0 left,
+    WS4 on the twin's sounding operators right); every other
+    voice writes no waveform select.  This experimental route replaces the
+    two-channel sine addition the OPM / OPNA bases still use,
+    because on the YMF262 that form sounded thin and kept a
+    distributed voice together only by write discipline; the
+    owner's hardware listening of a 4-op probe found it stable
+    instead (2026-12-17).  It is not the retired 2026-11 fitted
+    route, whose coarse candidate family chased per-harmonic
+    reproduction: here reproducibility is deliberately given up
+    for a stable, inoffensive voice.  At most six wave lanes fit;
+    lanes beyond the pair budget are an explicit omission under
+    --force only.
     """
     from musical_opl3_target import project_opl3_fm
     allowed={'opll','y8950','ymf262','psg','dcsg','nesapu','huc6280','segapcm','scc'}
@@ -390,16 +507,16 @@ def _project_opl3(performance, *, force=False, dcsg_gain=.25,
     bad=sorted(present-allowed)
     if bad:raise ValueError('opl3 profile has no projection for '+', '.join(bad))
     rows=[];losses=Counter();plan={}
-    fm_rows,fm_losses,allocation=project_opl3_fm(performance,force=force)
+    fm_rows,fm_losses,allocation=project_opl3_fm(performance,force=force,
+        rhythm_tl_offset=rhythm_tl_offset)
     rows.extend(fm_rows);losses.update(fm_losses)
     scc_used=set(allocation.values())
     wave_chips={'nesapu','huc6280','scc'}&present
     if wave_chips:
         # Waveform sources (SCC, NES APU / FDS, HuC6280) project
-        # through the four-harmonic wave projection, as on the
-        # OPM / OPNA bases.  A waveform lane has no native
-        # fallback here, so exceeding the budget is an explicit
-        # omission under --force only.
+        # as one four-op pair per lane.  A waveform lane has no
+        # native fallback here, so exceeding the six-pair budget
+        # is an explicit omission under --force only.
         from musical_wave_target import project_waves
         # The opl3 profile renders wave voices without score
         # boundaries (owner, 2026-12-16): on APU sources a boundary
@@ -410,7 +527,10 @@ def _project_opl3(performance, *, force=False, dcsg_gain=.25,
         # slivers pass unnoticed on the OPM / OPNA bases, so the
         # exemption follows the chip: every YMF262 projection (this
         # profile and the opl3 layer of the layered stack) drops
-        # them, and all other projections keep them.
+        # them, and all other projections keep them.  Source
+        # enable-toggle fragments still go, as on every FM wave arm;
+        # the exemption covers score boundaries, not those blips or
+        # the write congestion they stack in front of a real gate.
         wave_rows,wave_losses,wave_allocation=project_waves(performance,'opl3',14318180,
             reserved=scc_used,force=True,
             chips=tuple(sorted(wave_chips)),score_boundaries=False)
@@ -418,7 +538,7 @@ def _project_opl3(performance, *, force=False, dcsg_gain=.25,
             raise ValueError('Waveform voices exceed OPL3 FM capacity (use --force for explicit omission)')
         rows.extend(wave_rows);losses.update(wave_losses)
         plan['waveform_allocation']={str(k):v for k,v in wave_allocation.items()}
-        scc_used|={base+k for base in wave_allocation.values() for k in range(2)}
+        scc_used|={base+k for base in wave_allocation.values() for k in (0,3)}
     opll_device=next((d.device_id for d in performance.devices if d.chip=='opll'),None)
     aux,aux_losses=project_psg_opll(performance,dcsg_gain=dcsg_gain,
         opna=False,force=True,opll_fm_device=opll_device)
@@ -461,6 +581,10 @@ def _merge_pair_enable(rows):
         kept.append(row)
     if target is not None:
         target['command']=bytes((0x5f,0x04,mask))
+        # The last initialization write: after the head clear
+        # (order -4, pairs off), before rhythm/FM owner setup at
+        # -2.  The writer paces it with the rest of the init.
+        target['order']=-3;target['opl3_init']=True
     return kept
 
 
@@ -472,7 +596,8 @@ def _sounding_chips(performance):
     return present
 
 
-def _project_opl3_layer(performance, *, force=False, include_psg=False):
+def _project_opl3_layer(performance, *, force=False, include_psg=False,
+                        rhythm_tl_offset=0):
     """The OPL3 FM projection as one layer of the layered stack.
 
     Mirrors the FM and waveform parts of the opl3 base profile
@@ -488,7 +613,8 @@ def _project_opl3_layer(performance, *, force=False, include_psg=False):
     bad=sorted(present-allowed)
     if bad:raise ValueError('opl3 layer has no projection for '+', '.join(bad))
     rows=[];losses=Counter()
-    fm_rows,fm_losses,allocation=project_opl3_fm(performance,force=force)
+    fm_rows,fm_losses,allocation=project_opl3_fm(performance,force=force,
+        rhythm_tl_offset=rhythm_tl_offset)
     rows.extend(fm_rows);losses.update(fm_losses)
     scc_used=set(allocation.values())
     wave_allocation={}
@@ -505,11 +631,10 @@ def _project_opl3_layer(performance, *, force=False, include_psg=False):
         if wave_losses.get('wave_channel_capacity_units_omitted') and not force:
             raise ValueError('Waveform voices exceed OPL3 FM capacity (use --force for explicit omission)')
         rows.extend(wave_rows);losses.update(wave_losses)
-        scc_used|={base+k for base in wave_allocation.values() for k in range(2)}
-    if not any(row['order']!=-2 for row in rows):
-        # Nothing projects to this layer; drop the OPL3 mode
-        # setup rows the FM projection emits unconditionally.
-        rows=[]
+        scc_used|={base+k for base in wave_allocation.values() for k in (0,3)}
+    # An empty layer still carries the OPL3 init here; the
+    # project_variant wrapper drops an init no music follows,
+    # which also covers a plain opl3 profile with no OPL3 lane.
     plan=dict(clock_hz=14318180,
         fm_allocation={str(k):v for k,v in allocation.items()},
         waveform_allocation={str(k):v for k,v in wave_allocation.items()},
@@ -557,7 +682,7 @@ def _project_y8950_layer(performance, *, force=False, include_psg=False):
     return rows,losses,plan
 
 
-def project_variant(performance, profile, *, force=False, dcsg_gain=.25, opna_law=False,
+def _project_variant(performance, profile, *, force=False, dcsg_gain=.25, opna_law=False,
                     soundcore_levels=False, volume_offsets=None):
     offsets = _volume_offsets(volume_offsets)
     from musical_pcm_target import project_pcm
@@ -583,7 +708,8 @@ def project_variant(performance, profile, *, force=False, dcsg_gain=.25, opna_la
             dual_pcm=profile=='msxaudio_msxaudio')
     if profile=='opl3':
         return _project_opl3(performance,force=force,dcsg_gain=dcsg_gain,
-            pcm_auxiliary=opl3_pcm_auxiliary)
+            pcm_auxiliary=opl3_pcm_auxiliary,
+            rhythm_tl_offset=offsets['opl3_rhythm'])
     chip='opna' if profile in ('makoto','makoto_msxaudio','makoto_msxaudio_msxaudio','misato','misato_msxaudio') else 'opm'
     clock=8000000 if chip=='opna' else 3579545
     # Misato is the Makoto composition on the OPN3 cartridge, which
@@ -655,8 +781,10 @@ def project_variant(performance, profile, *, force=False, dcsg_gain=.25, opna_la
         # or capacity does not admit the source is recorded in
         # fm_layers with its reason instead of failing the whole
         # profile; the OPM/OPNA core layers are unchanged.
+        from functools import partial
         for layer_name,layer_fn,layer_clock in (
-                ('opl3',_project_opl3_layer,14318180),
+                ('opl3',partial(_project_opl3_layer,
+                    rhythm_tl_offset=offsets['opl3_rhythm']),14318180),
                 ('y8950',_project_y8950_layer,3579545)):
             try:
                 layer_rows,layer_losses,layer_plan=layer_fn(fm_performance,
@@ -690,7 +818,7 @@ def project_variant(performance, profile, *, force=False, dcsg_gain=.25, opna_la
         from opll_rhythm_pcm import build_rhythm_pcm_assets
         derived,rhythm_pcm_losses=build_rhythm_pcm_assets(performance,library=pcm_library,
             soundcore_levels=soundcore_levels,
-            rhythm_tl_offset=offsets['opna_rhythm'])
+            rhythm_tl_offset=offsets['pcm_rhythm'])
         if derived:
             from dataclasses import replace
             pcm_performance=replace(performance,pcm_assets=derived)
@@ -767,7 +895,8 @@ def project_variant(performance, profile, *, force=False, dcsg_gain=.25, opna_la
         rows.extend(fm_rhythm);losses.update(fm_rhythm_losses)
     if opl3_rhythm_unit:
         from musical_opl3_target import project_opl3_rhythm
-        opl3_rows,opl3_losses=project_opl3_rhythm(performance)
+        opl3_rows,opl3_losses=project_opl3_rhythm(performance,
+            rhythm_tl_offset=offsets['opl3_rhythm'])
         rows.extend(opl3_rows);losses.update(opl3_losses)
     from musical_rhythm_target import project_rhythm
     rhythm,rhythm_losses=project_rhythm(performance,makoto=auxiliary in ('opna','misato'),
@@ -792,8 +921,6 @@ def project_variant(performance, profile, *, force=False, dcsg_gain=.25, opna_la
             elif 0x40<=reg<=0x4f and carriers[algorithms.get(ch,0)]&(1<<bank):value=_OPNA_LAW_TL[value&127]
             elif 0x60<=reg<=0x7f and ks.get((ch,bank),0)==0:value=(value&0xe0)|_OPNA_LAW_DECAY[value&31]
             row['command']=bytes((cmd,reg,value))
-    if any(row['command'][0] in (0x56,0x57) for row in rows):
-        rows.insert(0,dict(sample=0,order=-2,command=bytes((0x56,0x29,0x80)),unit_id='',device_id='',source_indices=(),reason='enable six OPNA FM channels'))
     if not rows and not prefix:raise ValueError('No mapped musical operations in source')
     plan=dict(fm_allocation=fm_layers[chip]['fm_allocation'],
         waveform_allocation=fm_layers[chip]['waveform_allocation'],pcm=pcm_stats)
@@ -807,6 +934,58 @@ def project_variant(performance, profile, *, force=False, dcsg_gain=.25, opna_la
     if real_scc:plan['real_scc']=scc_plan
     if real_psg:plan['psg_fm_doubling']=True
     return rows,prefix,dict(losses),plan
+
+
+def project_variant(performance, profile, **options):
+    """Project one profile, then give its chips their file-head init.
+
+    The init follows the actual content rather than the profile
+    name, once, at the one exit every profile shares: OPM writes
+    in the music bring the YM2151 init, OPNA writes bring the
+    YM2608's (including a Makoto that only carries PCM beside an
+    OPL3, which previously got no 29h at all), each Y8950 unit
+    that sounds brings its own minimal init, and an OPL3 init
+    that no OPL3 music follows is dropped -- a PSG-only layered
+    file, or a plain opl3 profile whose song never reaches the
+    chip, should not initialize, or even declare, a cartridge it
+    does not use.  Deciding it here is what makes the rule hold
+    for compositions nobody has enumerated yet.
+    """
+    rows,prefix,losses,plan=_project_variant(performance,profile,**options)
+    music={row['command'][0] for row in rows if not _is_init(row)}
+    if not music&{0x5e,0x5f}:
+        rows=[row for row in rows if not row.get('opl3_init')]
+    if 0x51 in music:rows+=_init_rows('opll',_fm_init.opll_commands(),'OPLL register initialization')
+    if 0x54 in music:rows+=_init_rows('opm',_fm_init.opm_commands(),'OPM register initialization')
+    if music&{0x56,0x57}:
+        unobserved=_fm_init.adpcm_b_without_level(
+            [row['command'] for row in rows if not _is_init(row)])
+        if unobserved:
+            losses[_fm_init.ADPCM_LEVEL_LOSS]=losses.get(_fm_init.ADPCM_LEVEL_LOSS,0)+1
+        rows+=_init_rows('opna',_fm_init.opna_commands(adpcm_level=not unobserved),
+                         'OPNA register initialization')
+    # Each Y8950 unit answers for itself: a PCM-only cartridge
+    # still gets its FM section silenced, and the second unit
+    # (0xac) is not covered by the first one's init.
+    for chip,command in (('y8950',0x5c),('y8950_2',0xac)):
+        if command in music:
+            rows+=_init_rows(chip,_fm_init.y8950_commands(command),
+                             'Y8950 register initialization')
+    if any(_is_init(row) for row in rows):
+        # Past FM, deliberately (see fm_init.psg_mute_commands):
+        # the preparation is long enough to hear a previous
+        # song's PSG or SCC through, so both close at its head.
+        # A file with no preparation keeps its exact old bytes.
+        if 0xa0 in music:
+            rows+=_init_rows('psg',_fm_init.psg_mute_commands(),
+                             'PSG mute during preparation')
+        if 0xd2 in music:
+            clock=next(row['scc_clock_raw'] for row in rows
+                       if row['command'][0]==0xd2)
+            rows+=_init_rows('scc',_fm_init.scc_mute_commands(),
+                             'SCC mute during preparation',
+                             scc_clock_raw=clock)
+    return rows,prefix,losses,plan
 
 
 def export_variants(performance, outdir, stem, *, force=False, dcsg_gain=.25, opna_law=False,

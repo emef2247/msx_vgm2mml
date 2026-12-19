@@ -33,16 +33,23 @@ _cache = {}
 # register setup), it falls to 25% of its peak at about 52 ms
 # (2026-11-15).
 _NOISE_PULSE_SAMPLES = int(0.052 * 44100)
-# Cartridge level correction (owner's decision, 2026-11-21): on
-# the real SFG-01 the fitted FM rhythm comes out far hotter than
-# the melody (ear-hurting on the default export of FMPAC02), so
-# the lane sits +30 carrier TL steps below the fitted level
-# (0.75 dB each, about -22.5 dB) in every level mode.  SoundCore
-# mode previously added this same +30 on top of the fitted level,
-# so folding it into the base leaves SoundCore output unchanged.
-# The fitted tables themselves keep their IKAOPLL-anchored levels.
-# This value is the default of the --v-offset-opm-rhythm option.
-_BASE_TL_OFFSET = 30
+# No cartridge level correction by default (owner's decision,
+# 2026-12-19): the fitted FM one-shots play at their IKAOPLL-
+# anchored fitted level, shifted only by the song's own event
+# level.  From 2026-11-21 the lane sat +30 carrier TL steps below
+# the fitted level (0.75 dB each, about -22.5 dB) in every level
+# mode, because on the real SFG-01 the fitted rhythm had come out
+# far hotter than the melody -- ear-hurting on the default export
+# of FMPAC02 at the time.  That history is exactly why the
+# uncorrected lane wants the recording gain lowered before its
+# first hardware listen, and it is recorded here rather than
+# reapplied: on 2026-12-19 the owner removed the November
+# correction lane by lane (PCM, then the Misato rhythm unit, then
+# this lane) and settled that faithful means no correction in
+# either direction.  The fitted tables never moved.  This value
+# is the default of the hidden --v-offset-opm-rhythm option, so
+# 30 restores the old level for this lane alone.
+_BASE_TL_OFFSET = 0
 # Audible register slots per algorithm, measured with a
 # solo-carrier probe on IKAOPM (2026-11-14).
 _CARRIERS_REG = {0: {3}, 1: {3}, 2: {3}, 3: {3}, 4: {2, 3},
@@ -61,8 +68,9 @@ def project_opll_rhythm_fm(performance, table, reserved, *, force=False,
                            soundcore_levels=False, tl_offset=_BASE_TL_OFFSET):
     """Returns (rows, losses, info)."""
     doc, voices = _table(table)
-    # soundcore_levels no longer changes this lane: the cartridge
-    # correction above is part of the base level (2026-11-21).
+    # soundcore_levels does not change this lane: the extra drop
+    # it once added became the base correction on 2026-11-21, and
+    # that correction came off on 2026-12-19 (above).
     rows, losses = [], Counter()
     devices = [d for d in performance.devices if d.chip == 'opll']
     if not devices:

@@ -1617,7 +1617,7 @@ def project_fm_from_analysis(analysis, *, clock_raw, force=False, law=False):
 
 def write_vgm(rows, path, *, end, loop_start=None, loop_event_id=None, prefix=b'',
               opm_clock=TARGET_CLOCK):
-    """Serialize merged projection rows at exact source samples.
+    """Serialize merged projection rows behind the file-head preparation.
 
     Rows carry their own target command (0x54 YM2151, 0xA0 AY,
     0x56/0x57 YM2608 ports 0/1, 0x5C Y8950) and must already be in
@@ -1628,10 +1628,56 @@ def write_vgm(rows, path, *, end, loop_start=None, loop_event_id=None, prefix=b'
     (0x74/0x78) fields fit; each clock is stamped only when its
     command actually appears. A valid source loop is carried into
     the header without expanding the timeline.
+
+    This writer had no preparation at all until 2026-12-18, and
+    the omission was worse than a ringing tail: a YM2612 source
+    has no six-channel enable to replay and the projector didn't
+    invent one, so ASOLDR07's OPNA files never wrote 29h anywhere
+    and channels 4-6 depended entirely on whatever the cartridge
+    already held, behind a 243-write burst at sample 0.  The
+    chips that actually sound now get exactly the variant
+    writer's preparation (fm_init) -- OPM, then OPNA with 29h
+    isolated, then the Y8950; this route carries no YMF262, so
+    nothing here can disturb the OPL3's measured closing form.
+
+    Only file time moves.  The rows keep their source samples and
+    source event ids, because the writes CSVs are evidence about
+    the source and the init rows aren't source events; the shift
+    lives here, applied to the music, the end and the loop
+    together, so the loop keeps both its length and its
+    event-id boundary at a shared tick.  The returned dict says
+    how long the preparation is and carries any loss it recorded,
+    for the caller's summary.
     """
     from native_imports.vgm_timing import command_times
+    import fm_init
     commands, cursor, loop_address = bytearray(prefix), 0, None
     if not 0 <= end <= 0xffffffff or (loop_start is not None and not 0 <= loop_start < end):
+        raise ValueError('Projected OPN2 duration/loop is outside the VGM field range')
+    music = [bytes((row.get('target_command', 0x54), row['target_register'],
+                    row['target_data'])) for row in rows]
+    present = {command[0] for command in music}
+    sections, losses = [], {}
+    if 0x54 in present:
+        sections.append(('opm', fm_init.opm_commands()))
+    if present & {0x56, 0x57}:
+        unobserved = fm_init.adpcm_b_without_level(music)
+        if unobserved:
+            losses[fm_init.ADPCM_LEVEL_LOSS] = 1
+        sections.append(('opna', fm_init.opna_commands(
+            adpcm_level=not unobserved)))
+    if 0x5C in present:
+        sections.append(('y8950', fm_init.y8950_commands()))
+    if sections and 0xA0 in present:
+        # Past FM, deliberately (see fm_init.psg_mute_commands):
+        # the PSG closes at the head so the previous song doesn't
+        # ring through the preparation.  This route carries no
+        # SCC or OPLL, and a PSG-only file gets no preparation.
+        sections.insert(0, ('psg', fm_init.psg_mute_commands()))
+    init, init_times, preroll = fm_init.preparation(sections, present)
+    file_end = end + preroll
+    file_loop = None if loop_start is None else loop_start + preroll
+    if file_end > 0xffffffff:
         raise ValueError('Projected OPN2 duration/loop is outside the VGM field range')
     def wait(gap):
         while gap:
@@ -1642,25 +1688,26 @@ def write_vgm(rows, path, *, end, loop_start=None, loop_event_id=None, prefix=b'
         nonlocal cursor, loop_address
         if sample < cursor:
             raise ValueError('OPN2 projection writes are not in source sample order')
-        at_loop = (loop_event_id is None or final or sample > (loop_start or 0)
+        at_loop = (loop_event_id is None or final or sample > (file_loop or 0)
                    or source_event_id is not None and source_event_id >= loop_event_id)
-        if loop_start is not None and loop_address is None and cursor <= loop_start <= sample and at_loop:
-            wait(loop_start - cursor)
-            cursor = loop_start
+        if file_loop is not None and loop_address is None and cursor <= file_loop <= sample and at_loop:
+            wait(file_loop - cursor)
+            cursor = file_loop
             loop_address = 0x100 + len(commands)
         wait(sample - cursor)
         cursor = sample
-    for row in rows:
-        advance(row['source_vgmticks'], row['source_event_id'])
+    for at, command in zip(init_times, init):
+        advance(at)
+        commands.extend(command)
+    for row, command in zip(rows, music):
+        advance(row['source_vgmticks'] + preroll, row['source_event_id'])
         row['target_command_address'] = 0x100 + len(commands)
-        commands.extend((row.get('target_command', 0x54),
-                         row['target_register'], row['target_data']))
-    advance(end, final=True)
+        commands.extend(command)
+    advance(file_end, final=True)
     commands.append(0x66)
     raw = bytearray(0x100) + commands
     raw[:4] = b'Vgm '
-    present = {row.get('target_command', 0x54) for row in rows}
-    stamps = [(4, len(raw) - 4), (8, 0x171), (0x18, end),
+    stamps = [(4, len(raw) - 4), (8, 0x171), (0x18, file_end),
               (0x34, 0x100 - 0x34)]
     if 0x54 in present:
         stamps.append((0x30, opm_clock))
@@ -1682,7 +1729,15 @@ def write_vgm(rows, path, *, end, loop_start=None, loop_event_id=None, prefix=b'
     for row in rows:
         row['target_source_event_id'] = identities[row['target_command_address']]
     Path(path).write_bytes(raw)
+    return dict(samples=preroll, writes=len(init),
+                chips=[name for name, _ in sections], losses=losses)
 
+
+def _record_preparation(losses, *preparations):
+    """Fold preparation losses into a converter summary's losses."""
+    for preparation in preparations:
+        for key, value in (preparation or {}).get('losses', {}).items():
+            losses[key] = losses.get(key, 0) + value
 
 def convert(source, outdir, *, force=False, layered=False, target='makoto',
             dac='opna', dcsg_gain=0.25, opna_law=False):
@@ -1769,7 +1824,7 @@ def convert(source, outdir, *, force=False, layered=False, target='makoto',
     merged = sorted(fm_rows + dcsg_rows + dac_rows,
                     key=lambda r: (r['source_vgmticks'], r.get('sort_rank', 1)))
     target_file = outdir / f'{stem}.target.vgm'
-    write_vgm(merged, target_file, end=bundle['source_end_sample'],
+    preparation = write_vgm(merged, target_file, end=bundle['source_end_sample'],
               loop_start=loop_start, loop_event_id=loop_event_id,
               prefix=dac_block, opm_clock=opm_clock)
     writes_csv = outdir / f'{stem}.opn2_opm.writes.csv'
@@ -1796,6 +1851,7 @@ def convert(source, outdir, *, force=False, layered=False, target='makoto',
             writer.writeheader()
             writer.writerows(dac_runs)
     added_rows, layer_target, layer_target_writes = [], None, 0
+    layer_preparation = None
     if layered:
         added_rows = rows if target == 'makoto' else opna_fm_rows
         if added_rows:
@@ -1809,12 +1865,13 @@ def convert(source, outdir, *, force=False, layered=False, target='makoto',
                                   key=lambda r: (r['source_vgmticks'],
                                                  r.get('sort_rank', 1)))
             layer_target = outdir / f'{stem}.layer.target.vgm'
-            write_vgm(layer_merged, layer_target,
+            layer_preparation = write_vgm(layer_merged, layer_target,
                       end=bundle['source_end_sample'],
                       loop_start=loop_start, loop_event_id=loop_event_id,
                       prefix=dac_block, opm_clock=opm_clock)
             layer_target_writes = len(layer_merged)
     deferred = {}
+    _record_preparation(losses, preparation, layer_preparation)
     summary = dict(source=str(source), source_sha256=bundle['source_sha256'],
                    active_chips=list(bundle['active_chips']),
                    opn2_clock_hz=clock_raw & 0x3fffffff,
@@ -1836,6 +1893,8 @@ def convert(source, outdir, *, force=False, layered=False, target='makoto',
                    layer_target_vgm=(layer_target.name if layer_target else None),
                    layer_target_writes=layer_target_writes,
                    losses=losses, deferred=deferred,
+                   preparation=preparation,
+                   layer_preparation=layer_preparation,
                    loop=dict(status=loop.get('status'), start_sample=loop_start))
     if dac_corrected:
         summary['dac_corrected_from'] = 'y8950'

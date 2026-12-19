@@ -27,8 +27,12 @@ class SccLayeredTests(unittest.TestCase):
                 self.assertEqual(bool(struct.unpack_from('<I',raw,0x30)[0]),opm)
                 self.assertEqual(bool(struct.unpack_from('<I',raw,0x48)[0]),opna)
                 self.assertEqual(struct.unpack_from('<I',raw,0x20)[0],3410)
-                events=tuple(command_times(raw));self.assertEqual(events[-1].vgmticks,4410)
-                self.assertTrue(any(e.command==0xd2 and e.vgmticks==1000 and raw[e.address+1:e.address+4]==bytes((3,0,0)) for e in events))
+                # Musical zero sits after the paced YMF262
+                # preparation, so file time runs longer than the
+                # song while musical times keep their meaning.
+                events=tuple(command_times(raw));zero=events[-1].vgmticks-4410
+                self.assertGreater(zero,0)
+                self.assertTrue(any(e.command==0xd2 and e.vgmticks==1000+zero and raw[e.address+1:e.address+4]==bytes((3,0,0)) for e in events))
                 self.assertEqual(sum(e.command==0xa0 and raw[e.address+1]==8 and raw[e.address+2]==15 for e in events),1)
             self.assertEqual(p.units[0].volume_curve,((0,15),))
             self.assertEqual(result['scc_layered']['plan']['real_scc']['fm_companion_gain'],1.0)

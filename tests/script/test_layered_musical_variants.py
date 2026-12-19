@@ -10,7 +10,7 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'py'))
 from native_music import NativeDevice, NativeVoice, NativeUnit
 from native_imports.vgm_timing import command_times
-from musical_variants import _write, export_variants, project_variant
+from musical_variants import _is_init, _write, export_variants, project_variant
 from test_musical_fm_target import performance, unit
 from test_musical_variants import performance as wave_performance
 
@@ -26,8 +26,11 @@ class LayeredMusicalVariantTests(unittest.TestCase):
         p = replace(p, devices=(*p.devices, psg), voices=(*p.voices, voice),
                     units=(*p.units, tone), song_loop_sample=50)
         rows, prefix, _, plan = project_variant(p, 'layered')
+        # The music only: the file-head init keys every channel
+        # off too, and it is preparation, not a gate.
         commands = lambda rs, chip: [(r['sample'], r['command']) for r in rs
-                                     if r['command'][0] == chip]
+                                     if r['command'][0] == chip
+                                     and not _is_init(r)]
         self.assertEqual([(at, cmd[2]) for at, cmd in commands(rows, 0x54) if cmd[1] == 8],
                          [(10, 0x78), (90, 0)])
         self.assertEqual([(at, cmd[2]) for at, cmd in commands(rows, 0x56) if cmd[1] == 0x28],
@@ -56,9 +59,12 @@ class LayeredMusicalVariantTests(unittest.TestCase):
             self.assertEqual(struct.unpack_from('<I', raw, 0x30)[0], 3579545)
             self.assertEqual(struct.unpack_from('<I', raw, 0x48)[0], 8000000)
             events = tuple(command_times(raw))
-            self.assertEqual(events[-1].vgmticks, p.end_sample)
+            # Musical zero sits after the paced init; the song and
+            # its loop keep their places relative to it.
+            preroll = events[-1].vgmticks - p.end_sample
+            self.assertGreater(preroll, 0)
             loop_address = struct.unpack_from('<I', raw, 0x1c)[0] + 0x1c
-            self.assertEqual(next(event.vgmticks for event in events if event.address == loop_address), 50)
+            self.assertEqual(next(event.vgmticks for event in events if event.address == loop_address), 50 + preroll)
 
     def test_target_capacities_and_omissions_remain_separate(self):
         p = performance(chip='opm', clock=3579545)

@@ -94,18 +94,27 @@ def _stamp(raw, offset):
     return struct.unpack_from('<I', raw, offset)[0]
 
 
-def _opm_writes(raw):
-    """(register, data) of every YM2151 write in a variant VGM."""
+def _opm_writes(raw, summary):
+    """(register, data) of the song's YM2151 writes in a variant VGM.
+
+    The file-head preparation zeroes the LFO before musical
+    zero, so a check about the bridge's own depths starts where
+    the music does; test_fm_init pins the preparation itself.
+    """
     writes = []
     index = 256
+    at = 0
     while index < len(raw):
         command = raw[index]
         if command == 0x54:
-            writes.append((raw[index + 1], raw[index + 2]))
+            if at >= summary['preparation']['samples']:
+                writes.append((raw[index + 1], raw[index + 2]))
             index += 3
         elif command == 0x61:
+            at += struct.unpack_from('<H', raw, index + 1)[0]
             index += 3
         elif command in (0x62, 0x63) or 0x70 <= command <= 0x7F:
+            at += {0x62: 735, 0x63: 882}.get(command, command - 0x70 + 1)
             index += 1
         elif command == 0x66:
             break
@@ -137,7 +146,7 @@ class LfoBridgeCorrectionTests(unittest.TestCase):
             self.assertEqual(losses['lfo_bridge_pmd_15'], 1)
             self.assertEqual(losses['lfo_bridge_amd_8'], 2)
             self.assertEqual(losses['lfo_bridge_depths_reselected'], 1)
-            writes = _opm_writes((out / summary['target_vgm']).read_bytes())
+            writes = _opm_writes((out / summary['target_vgm']).read_bytes(), summary)
             # Corrected 3,579,545 Hz table: index 0 and rate 3.
             self.assertEqual(writes[0], (0x18, 0xC3))
             self.assertIn((0x18, 0xCE), writes)
@@ -152,7 +161,7 @@ class LfoBridgeCorrectionTests(unittest.TestCase):
             source.write_bytes(_opna_lfo_song())
             out = root / 'out'
             summary = convert(source, out, force=True, target='opm4mhz')
-            writes = _opm_writes((out / summary['target_vgm']).read_bytes())
+            writes = _opm_writes((out / summary['target_vgm']).read_bytes(), summary)
             self.assertEqual(writes[0], (0x18, 0xC1))
             self.assertIn((0x18, 0xCB), writes)
             depths = [data for reg, data in writes if reg == 0x19]

@@ -47,7 +47,9 @@ class MusicalVariantTests(unittest.TestCase):
             self.assertEqual(result['sfg01_makoto']['status'],'identical_to_parent')
             for name in ('sfg01','makoto'):
                 raw=Path(result[name]['path']).read_bytes()
-                self.assertEqual(tuple(command_times(raw))[-1].vgmticks,4410)
+                # 4410 samples of music behind the paced file-head
+                # init; test_fm_init pins the preparation itself.
+                self.assertGreater(tuple(command_times(raw))[-1].vgmticks,4410)
                 self.assertEqual(struct.unpack_from('<I',raw,0x9c)[0],0)
                 self.assertFalse(result[name]['source_file_consulted'])
                 self.assertTrue((Path(tmp)/name/'authored.writes.csv').is_file())
@@ -74,8 +76,11 @@ class MusicalVariantTests(unittest.TestCase):
             rows,_,_=project_waves(p,'opm',3579545,force=True) if chip=='scc' else (*project_psg_opll(p,force=True),{})
             ordered=sorted(rows,key=lambda r:(r['sample'],r['order']))
             if chip=='scc':
-                keys=[r['command'][2] for r in ordered if r['command'][1]==8]
-                self.assertEqual(keys, [0x78,0])
+                # A zero-duration SCC unit is a waveform-RAM fragment,
+                # and fragments no longer sound on any FM wave arm
+                # (2026-12-18); the PSG side below still pins the
+                # same-sample ordering.
+                self.assertEqual(rows, [])
             else:
                 levels=[r['command'][2] for r in ordered if r['command'][1]==8]
                 self.assertEqual(levels,[15,0])

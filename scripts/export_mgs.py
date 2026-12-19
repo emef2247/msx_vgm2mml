@@ -112,11 +112,15 @@ def build_parser():
                              'IKAOPLL anchored ones (default)')
     parser.add_argument('--v-offset-opm-melody', type=int, default=0,
                         help=argparse.SUPPRESS)
-    parser.add_argument('--v-offset-opm-rhythm', type=int, default=30,
+    parser.add_argument('--v-offset-opm-rhythm', type=int, default=0,
                         help=argparse.SUPPRESS)
     parser.add_argument('--v-offset-opna-melody', type=int, default=0,
                         help=argparse.SUPPRESS)
-    parser.add_argument('--v-offset-opna-rhythm', type=int, default=30,
+    parser.add_argument('--v-offset-opna-rhythm', type=int, default=0,
+                        help=argparse.SUPPRESS)
+    parser.add_argument('--v-offset-pcm-rhythm', type=int, default=0,
+                        help=argparse.SUPPRESS)
+    parser.add_argument('--v-offset-opl3-rhythm', type=int, default=0,
                         help=argparse.SUPPRESS)
     parser.add_argument('--dump-passes', action='store_true',
                         help='Retain inspectable conversion passes')
@@ -237,7 +241,9 @@ def _update_song_variants(path, relative, package, output, args):
                                        opm_melody=args.v_offset_opm_melody,
                                        opm_rhythm=args.v_offset_opm_rhythm,
                                        opna_melody=args.v_offset_opna_melody,
-                                       opna_rhythm=args.v_offset_opna_rhythm))
+                                       opna_rhythm=args.v_offset_opna_rhythm,
+                                       pcm_rhythm=args.v_offset_pcm_rhythm,
+                                       opl3_rhythm=args.v_offset_opl3_rhythm))
         evidence['summaries'] = summaries
         for profile, name in zip(VARIANT_PROFILES, names):
             result = summaries[profile]

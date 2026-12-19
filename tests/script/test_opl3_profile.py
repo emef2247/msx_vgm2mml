@@ -167,9 +167,14 @@ class Opl3ProfileTests(unittest.TestCase):
             if v.voice_id==unit.voice_curve[0][1]).parameters)
         ops=[dict(o) for o in voice['operators']]
         self.assertEqual([o['multiple'] for o in ops],[1,2,3,4])
-        # The key-on pair is emitted at its own sample: the writer's
-        # OPL3 key-on wait defaults to 0 (no retiming).
-        self.assertEqual(unit.volume_curve,((0,5),))
+        # The key-on pair is emitted at its own musical sample:
+        # the writer's OPL3 key-on wait defaults to 0 (no
+        # retiming), and musical zero sits after the paced
+        # initialization, so the unit starts there in file time.
+        self.assertEqual([v for _,v in unit.volume_curve],[5])
+        self.assertEqual(unit.start_sample,unit.volume_curve[0][0])
+        self.assertGreater(unit.start_sample,0)
+        self.assertEqual(unit.end_sample-unit.start_sample,735)
 
     def test_opm_source_is_unavailable(self):
         body=b''.join((
