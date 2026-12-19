@@ -295,8 +295,15 @@ def project_opll_fm(performance, target_chip, target_clock, reserved=(), *,
     if lfo_needed:
         lfo = doc['lfo']
         if target_chip == 'opm':
-            for reg, value in ((0x18, lfo['lfrq']), (0x19, lfo['pmd']),
-                               (0x19, 0x80 | lfo['amd']), (0x1B, 0x02)):
+            # 19h bit 7 selects the latch: set for PMD, clear for
+            # AMD (the decoder in py/opm.py reads it the same way,
+            # as does every other emitter here).  This bridge had
+            # the pair reversed until 2026-12-18, so the fitted
+            # constants absorbed the swap; make_presets.py records
+            # which numbers the fitting actually heard.
+            for reg, value in ((0x18, lfo['lfrq']),
+                               (0x19, 0x80 | lfo['pmd']),
+                               (0x19, lfo['amd']), (0x1B, 0x02)):
                 rows.append(dict(sample=0, order=-3,
                                  command=bytes((0x54, reg, value)),
                                  unit_id='', device_id=device.device_id,
@@ -305,8 +312,17 @@ def project_opll_fm(performance, target_chip, target_clock, reserved=(), *,
         else:
             losses['opll_opna_lfo_depth_approximation'] += 1
             rate = _opna_lfo_rate(lfo["hz"], target_clock)[0]
-            for reg, value in ((0x22, 0x08 | rate),
-                               (0x24, 86), (0x25, 16)):
+            # Rate only.  The YM2608 has no global LFO depth --
+            # depth is per-channel PMS/AMS, which the voices
+            # already carry -- and the 24h/25h writes that used
+            # to sit here were the OPM bridge's PMD/AMD pair
+            # copied across by mistake: on this chip those
+            # registers are timer A's value.  The timers are
+            # stopped, so nothing audible ever came of it, but
+            # the file should not claim a timer setting nobody
+            # chose (found 2026-12-18 while writing the init,
+            # which now zeroes the timer values honestly).
+            for reg, value in ((0x22, 0x08 | rate),):
                 rows.append(dict(sample=0, order=-3,
                                  command=bytes((0x56, reg, value)),
                                  unit_id='', device_id=device.device_id,

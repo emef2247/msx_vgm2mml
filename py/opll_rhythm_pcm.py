@@ -81,7 +81,7 @@ def _pitch_at(performance, device):
 
 
 def build_rhythm_pcm_assets(performance, library='ika', *,
-                            soundcore_levels=False, rhythm_tl_offset=30):
+                            soundcore_levels=False, rhythm_tl_offset=0):
     """Derived NativePCM assets for the first OPLL device's rhythm.
 
     Returns (assets, losses); empty when the performance has no
@@ -134,12 +134,14 @@ def build_rhythm_pcm_assets(performance, library='ika', *,
             level = 0
             losses['opll_rhythm_pcm_level_unknown'] += 1
         gain = 10 ** (-3.01 * max(0, min(15, int(level))) / 20)
-        # Cartridge level correction (owner's decision, 2026-11-21):
-        # the PCM rhythm sits about -22.5 dB below the fitted level
-        # in every level mode.  The SoundCore mode's extra drop was
-        # folded into this base, so its output is unchanged.  The
-        # drop is rhythm_tl_offset TL steps of 0.75 dB (the
-        # --v-offset-opna-rhythm value, default 30).
+        # No cartridge level correction by default (owner's
+        # decision, 2026-12-19).  From 2026-11-21 this lane sat
+        # about -22.5 dB below the fitted level, the same pull the
+        # rhythm unit shed later that day; Alest202's intro
+        # showed it leaving the drums far under the FM on Makoto.
+        # rhythm_tl_offset remains as TL steps of 0.75 dB (the
+        # hidden --v-offset-pcm-rhythm value, default 0), so the
+        # old level is one option away rather than lost.
         gain *= 10 ** (-0.75 * rhythm_tl_offset / 20)
         samples = tuple(max(-32768, min(32767, round(v * gain)))
                         for v in hits[hit_key])

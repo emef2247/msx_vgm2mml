@@ -28,7 +28,8 @@ from pathlib import Path
 
 from dcsg_opm import dump_projection, project as project_dcsg_opm
 from native_imports.source import analyze_source
-from opn2_target_vgm import TARGET_CLOCK, project_dcsg, write_vgm
+from opn2_target_vgm import (TARGET_CLOCK, _record_preparation,
+                             project_dcsg, write_vgm)
 
 
 def convert(source, outdir, *, force=False, layered=False, target='sfg01',
@@ -80,7 +81,7 @@ def convert(source, outdir, *, force=False, layered=False, target='sfg01',
     rows = sorted(rows, key=lambda r: (r['source_vgmticks'],
                                        r.get('sort_rank', 1)))
     target_file = outdir / f'{stem}.target.vgm'
-    write_vgm(rows, target_file, end=bundle['source_end_sample'],
+    preparation = write_vgm(rows, target_file, end=bundle['source_end_sample'],
               loop_start=loop_start, loop_event_id=loop_event_id,
               opm_clock=TARGET_CLOCK)
     if rows:
@@ -90,6 +91,7 @@ def convert(source, outdir, *, force=False, layered=False, target='sfg01',
             writer.writeheader()
             writer.writerows(rows)
     layer_target, layer_target_writes, layer_stats = None, 0, {}
+    layer_preparation = None
     if layered:
         plan = project_dcsg_opm(analysis, force=force,
                                 terminate=loop.get('status') != 'valid',
@@ -107,13 +109,14 @@ def convert(source, outdir, *, force=False, layered=False, target='sfg01',
                               key=lambda r: (r['source_vgmticks'],
                                              r.get('sort_rank', 1)))
         layer_target = outdir / f'{stem}.layer.target.vgm'
-        write_vgm(layer_merged, layer_target, end=bundle['source_end_sample'],
+        layer_preparation = write_vgm(layer_merged, layer_target, end=bundle['source_end_sample'],
                   loop_start=loop_start, loop_event_id=loop_event_id,
                   opm_clock=TARGET_CLOCK)
         layer_target_writes = len(layer_merged)
         layer_stats = dict(opm_writes=len(opm_rows),
                            forced_omissions=len(plan.settings['forced_omissions']),
                            approximations=len(plan.settings['approximations']))
+    _record_preparation(losses, preparation, layer_preparation)
     summary = dict(source=str(source), source_sha256=bundle['source_sha256'],
                    active_chips=list(bundle['active_chips']),
                    target_cartridge=target,
@@ -125,7 +128,8 @@ def convert(source, outdir, *, force=False, layered=False, target='sfg01',
                    layer_target_vgm=(layer_target.name if layer_target else None),
                    layer_target_writes=layer_target_writes,
                    layer=layer_stats,
-                   losses=losses,
+                   losses=losses, preparation=preparation,
+                   layer_preparation=layer_preparation,
                    loop=dict(status=loop.get('status'), start_sample=loop_start))
     (outdir / f'{stem}.dcsg_target.json').write_text(
         json.dumps(summary, indent=2) + '\n', encoding='utf-8')

@@ -61,13 +61,54 @@ _RHYTHM_TL = {'BD': 0x53, 'SD': 0x54, 'TOM': 0x52, 'CYM': 0x55, 'HH': 0x51}
 # frames, feedback and pitches are the sweep's.  The Y8950
 # target keeps the fitted shared template untouched.
 _RHYTHM_TL_SHIFT = {'BD': -51, 'SD': -53, 'TOM': -43, 'CYM': -29, 'HH': -27}
-# Lane level on top of the kit anchor (owner's decision,
-# 2026-11-24): -12 dB, i.e. 16 TL steps on every instrument.
-# With melody voices at their parameter level the kit at its
-# bare landings stood forward of the melody; the offset
-# balances the lane against it.  The kit's internal balance
-# is unchanged.
-_RHYTHM_TL_OFFSET = 16
+# Lane level on top of the kit anchor: no correction by
+# default (owner's decision, 2026-12-19).  From 2026-11-24
+# this lane sat 16 TL steps (about -12 dB) below the kit's
+# bare landings on every instrument, because with melody
+# voices at their parameter level the kit had stood forward
+# of the melody.  The November listening that set the kit's
+# internal balance (above) is a different decision and stays:
+# the frames and their relative levels are the kit, while this
+# was a whole-lane pull on top of it.  On 2026-12-19 the owner
+# removed the rhythm corrections lane by lane -- PCM, the
+# Misato unit, the SFG-01 one-shots, then this one for now --
+# and settled that faithful means no correction in either
+# direction.  Only OPLL percussion passes through here: a
+# native Y8950/YMF262 rhythm re-emits its own levels, the
+# Y8950 target never had this offset, and waveform lanes
+# (SCC/APU/HuC6280) do not use the rhythm unit at all.  The
+# hidden --v-offset-opl3-rhythm option overrides this value,
+# so 16 restores the old level while "for now" is being heard.
+_RHYTHM_TL_OFFSET = 0
+# Source pitch tracking and envelope re-match (2026-12-19).
+# The November kit sat on fixed channel pitches (45.7 / 7.49 /
+# 17.5 Hz, TOM excepted) because an earlier IKAOPLL measurement
+# had concluded that only TOM depends on pitch.  That
+# measurement swept the wrong channel -- it varied ch7 while
+# listening to BD, which lives on ch6 -- and sweeping the right
+# channel shows all five instruments move with pitch: BD sounds
+# at ch6 itself, the SD body at twice ch7, TOM at five times
+# ch8, and the HH/CYM noise colour follows both noise channels.
+# Songs disagree about the values and often move them mid-song
+# (a survey of 58 rhythm songs found BD between 65 and 164 Hz,
+# drivers striking BD at two pitches, and SD/HH used
+# melodically), so no replacement constant fits more than one
+# driver family.  Each hit now writes the source's whole
+# ch6/ch7/ch8 snapshot, partner channels included, since the
+# noise instruments hear the partner's phase too; shared
+# channels stop competing because both instruments write the
+# same snapshot.  The multipliers below are what make the
+# source Hz land as themselves (ch7 mod 5->1, ch8 mod 9->5,
+# ch8 car 10->1: the OPLL's internal ratios are in the OPL3
+# rhythm circuit as well), and the envelopes were re-matched
+# against fresh IKAOPLL hits at several gates and song pitches,
+# with KSR mostly off because the OPL3's KSR moves the envelope
+# far more than the OPLL's does.  Levels did not move: the
+# November listening balance above and the no-correction lane
+# both stay, and the refit peaks sit within 0.2 dB of the old
+# kit's.  The PCM rhythm library and the Y8950 kit rest on the
+# same wrong-channel premise; they are deliberately not touched
+# here, since changing them is a separate decision.
 # Full per-slot field sets for the kit, keyed (channel, slot).
 # Every field is specified, so nothing of the shared composed
 # template survives on the OPL3 target.  Waveform select is
@@ -77,25 +118,39 @@ _RHYTHM_TL_OFFSET = 16
 # and the per-hit level writes set them.
 _RHYTHM_KIT = {
     (6, 'mod'): {'am': 0, 'vib': 1, 'egt': 1, 'ksr': 1, 'mul': 1,
-                 'ksl': 0, 'tl': 30, 'ar': 14, 'dr': 9, 'sl': 1, 'rr': 3},
-    (6, 'car'): {'am': 0, 'vib': 0, 'egt': 0, 'ksr': 1, 'mul': 1,
-                 'ksl': 0, 'tl': 0, 'ar': 11, 'dr': 9, 'sl': 8, 'rr': 14},
-    (7, 'mod'): {'am': 0, 'vib': 0, 'egt': 0, 'ksr': 0, 'mul': 5,
-                 'ksl': 0, 'tl': 0, 'ar': 15, 'dr': 7, 'sl': 0, 'rr': 8},
-    (7, 'car'): {'am': 0, 'vib': 0, 'egt': 0, 'ksr': 1, 'mul': 7,
-                 'ksl': 0, 'tl': 0, 'ar': 13, 'dr': 9, 'sl': 3, 'rr': 8},
-    (8, 'mod'): {'am': 0, 'vib': 0, 'egt': 0, 'ksr': 0, 'mul': 9,
-                 'ksl': 0, 'tl': 0, 'ar': 9, 'dr': 9, 'sl': 8, 'rr': 10},
-    (8, 'car'): {'am': 1, 'vib': 1, 'egt': 0, 'ksr': 0, 'mul': 10,
-                 'ksl': 0, 'tl': 24, 'ar': 11, 'dr': 10, 'sl': 3, 'rr': 6},
+                 'ksl': 0, 'tl': 50, 'ar': 14, 'dr': 9, 'sl': 1, 'rr': 3},
+    (6, 'car'): {'am': 0, 'vib': 0, 'egt': 0, 'ksr': 0, 'mul': 1,
+                 'ksl': 0, 'tl': 0, 'ar': 13, 'dr': 8, 'sl': 6, 'rr': 14},
+    (7, 'mod'): {'am': 0, 'vib': 0, 'egt': 0, 'ksr': 0, 'mul': 1,
+                 'ksl': 0, 'tl': 0, 'ar': 15, 'dr': 8, 'sl': 15, 'rr': 7},
+    (7, 'car'): {'am': 0, 'vib': 0, 'egt': 0, 'ksr': 0, 'mul': 7,
+                 'ksl': 0, 'tl': 0, 'ar': 15, 'dr': 8, 'sl': 15, 'rr': 7},
+    (8, 'mod'): {'am': 0, 'vib': 0, 'egt': 0, 'ksr': 0, 'mul': 5,
+                 'ksl': 0, 'tl': 0, 'ar': 15, 'dr': 8, 'sl': 6, 'rr': 9},
+    (8, 'car'): {'am': 0, 'vib': 0, 'egt': 0, 'ksr': 1, 'mul': 1,
+                 'ksl': 0, 'tl': 24, 'ar': 15, 'dr': 9, 'sl': 5, 'rr': 5},
 }
 _RHYTHM_KIT_FB_CNT = {6: 10, 7: 15, 8: 3}
-# Fixed channel pitches of the kit in Hz, as fitted (ch6
-# 45.7, ch7 7.49, ch8 17.5).  TOM has no fixed pitch: it
-# tracks the source pitch through _RHYTHM_PITCH_CH as before.
-_RHYTHM_KIT_PITCH_HZ = {'BD': ((6, 45.7),), 'HH': ((7, 7.49),),
-                        'SD': ((7, 7.49),), 'CYM': ((8, 17.5),)}
-_RHYTHM_PITCH_CH = {'BD': 6, 'TOM': 8}
+# Channel each instrument sounds on, and the pitches an input
+# with no observed rhythm pitch at all falls back to: the
+# FMPAC/Aleste driver family's values, the ones the envelope
+# re-match was centred on.  A real song that simply never
+# writes one channel is a different case and does not get
+# these -- see _project_opll_rhythm.
+_RHYTHM_PITCH_CH = {'BD': 6, 'SD': 7, 'HH': 7, 'TOM': 8, 'CYM': 8}
+_RHYTHM_DEFAULT_PITCH_HZ = {6: 109.2, 7: 127.4, 8: 42.5}
+# BD and CYM get one SL/RR write at key-off, restored at the
+# instrument's next hit.  An OPL envelope either stops at SL or
+# falls from SL at RR, so it cannot carry a separate post-key-off
+# speed, and the OPLL's BD/CYM sit in between: no static setting
+# fits a short gate and a long one together (BD at a 33 ms gate
+# cut off at 25 ms against the reference's 85 ms to -20 dB, and
+# CYM stretched every gate to the same 150 ms).  RR 7 at key-off
+# brought both gates onto the reference in the 2026-12-19
+# measurements.  SD/HH need no such write -- SL 15 lets the decay
+# run out while an early key-off still leaves the slower release.
+_RHYTHM_KEYOFF_RR = {'BD': ((6, 'car'), 0x93, 7),
+                     'CYM': ((8, 'car'), 0x95, 7)}
 _cache = {}
 
 
@@ -125,7 +180,75 @@ def _op_owner(ch, slot):
     return ch + 3, slot // 2
 
 
-def project_opl3_fm(performance, *, force=False):
+def _opl3_init_rows():
+    """The datasheet-compliant YMF262 initialization, once per file.
+
+    The VGM initializes the chip it uses instead of inheriting a
+    playback route's state (owner, 2026-12-17), and it does so
+    within what Yamaha documents (owner, 2026-12-18).  OPL3 mode
+    comes first because bank 1 cannot be set at all until NEW=1,
+    the four-op pairs are disabled while the chip is cleared, and
+    then every register the map actually defines reaches a known
+    silent state: LSI TEST in both banks (01h and 101h, which the
+    datasheets say to keep at zero in normal use -- there is no
+    waveform-select enable on this chip family, that bit was a
+    YM3812 carry-over), the timer stop sequence, NTS, and the
+    assigned operator slots plus A0h-A8h/B0h-B8h/C0h-C8h in both
+    banks, with BDh in bank 0 only.  Addresses the map does not
+    define are not written at all.  Keys and rhythm go off and
+    every TL mutes before the remaining registers clear, so the
+    clear itself cannot leave a previous song sounding through
+    it.  The variant assembler's 104h union follows as the last
+    initialization write, and rhythm or FM owners set their own
+    state later still (a rhythm lane's BDh key writes, for
+    example, are not stomped).  There is no matching block at the
+    loop point: from the chip's side a loop is just more writes,
+    and initialization belongs before the song.
+
+    The rows carry ``opl3_init`` and keep musical sample 0 here;
+    the writer paces them into the preparation before musical
+    zero, so this function decides content only, not timing.
+    """
+    rows = []
+    def add(command, register, value, reason):
+        rows.append(dict(sample=0, order=-4, opl3_init=True,
+                         command=bytes((command, register, value)),
+                         unit_id='', device_id='', source_indices=(),
+                         reason=reason))
+    add(0x5f, 0x05, 1, 'OPL3 mode enable')
+    add(0x5f, 0x04, 0, 'OPL3 four-op pairs off for initialization')
+    add(0x5e, 0x01, 0, 'OPL3 LSI TEST clear')
+    add(0x5f, 0x01, 0, 'OPL3 LSI TEST clear')
+    add(0x5e, 0x02, 0, 'OPL3 timer 1 clear')
+    add(0x5e, 0x03, 0, 'OPL3 timer 2 clear')
+    add(0x5e, 0x04, 0x80, 'OPL3 timer IRQ flags reset')
+    add(0x5e, 0x04, 0x60, 'OPL3 timers stopped and masked')
+    add(0x5e, 0x08, 0, 'OPL3 NTS low')
+    # The register map, in an order that silences the chip first.
+    # Operator groups assign only offsets 00-05, 08-0D and 10-15;
+    # the holes between them and the gaps between groups do not
+    # exist, so nothing writes there.
+    slots = (list(range(6)) + list(range(8, 14))
+             + list(range(16, 22)))
+    for command in (0x5e, 0x5f):
+        groups = [(range(0xb0, 0xb9), 0)]
+        if command == 0x5e:
+            groups.append(((0xbd,), 0))
+        groups += [([0x40 + o for o in slots], 63),
+                   ([0x20 + o for o in slots], 0),
+                   ([0x60 + o for o in slots], 0),
+                   ([0x80 + o for o in slots], 0),
+                   (range(0xa0, 0xa9), 0),
+                   (range(0xc0, 0xc9), 0),
+                   ([0xe0 + o for o in slots], 0)]
+        for registers, value in groups:
+            for register in registers:
+                add(command, register, value,
+                    'OPL3 register initialization')
+    return rows
+
+def project_opl3_fm(performance, *, force=False,
+                    rhythm_tl_offset=_RHYTHM_TL_OFFSET):
     """Project OPLL, Y8950 and YMF262 sources to YMF262 writes.
 
     Returns (rows, losses, allocation).  Resolved voice rows are
@@ -172,7 +295,7 @@ def project_opl3_fm(performance, *, force=False):
             if any(u.device_id in {d.device_id for d in native_devices}
                    and u.channel == ch - 3 for u in performance.units):
                 pair_mask |= 1 << (bank * 3 + primary)
-    emit_setup(0x05, 1, 1, 'OPL3 mode enable')
+    rows.extend(_opl3_init_rows())
     if pair_mask:
         emit_setup(0x04, pair_mask, 1, 'OPL3 four-op pair enable')
 
@@ -402,7 +525,8 @@ def project_opl3_fm(performance, *, force=False):
         run_units(device, opll_units,
                   resolve_opll, tl_opll, carrier_opll,
                   'opll_unknown_pitch_units_muted')
-        _project_opll_rhythm(performance, device, emit, losses)
+        _project_opll_rhythm(performance, device, emit, losses,
+                             rhythm_tl_offset)
 
     # ---- Y8950 native --------------------------------------------------
     y8950_devices = [d for d in performance.devices if d.chip == 'y8950']
@@ -446,7 +570,8 @@ def project_opl3_fm(performance, *, force=False):
     return rows, losses, allocation
 
 
-def project_opl3_rhythm(performance):
+def project_opl3_rhythm(performance, *,
+                        rhythm_tl_offset=_RHYTHM_TL_OFFSET):
     """Project OPLL percussion to the YMF262 rhythm unit only.
 
     Returns (rows, losses).  The sfg01_opl3 variant pairs this lane
@@ -465,16 +590,15 @@ def project_opl3_rhythm(performance):
 
     for device in performance.devices:
         if device.chip == 'opll':
-            _project_opll_rhythm(performance, device, emit, losses)
+            _project_opll_rhythm(performance, device, emit, losses,
+                                 rhythm_tl_offset)
     if rows:
-        # The mode enable is setup for content this lane actually
+        # The head initialization is setup for content this lane actually
         # projected.  Emitting it for an empty lane would still make
         # the writer declare the OPL3 clock, so a composition that
         # adds nothing (any non-OPLL source) could never collapse
         # into its base profile's byte-identical output.
-        rows.insert(0, dict(sample=0, order=-2, command=bytes((0x5f, 0x05, 1)),
-                            unit_id='', device_id='', source_indices=(),
-                            reason='OPL3 mode enable'))
+        rows[:0] = _opl3_init_rows()
     return rows, losses
 
 
@@ -503,7 +627,10 @@ def _rhythm_template(emit, device_id):
                  device_id=device_id)
         emit(None, 0, -2, ch, 0xc0 + ch, _RHYTHM_KIT_FB_CNT[ch] | 0x30,
              'OPL3 rhythm voice', device_id=device_id)
-    for ch, hz in ((6, 45.7), (7, 7.49), (8, 17.5)):
+    # The template pitches are the no-observation defaults; a
+    # song with observed rhythm pitches overwrites all three
+    # channels at its first hit, unwritten channels included.
+    for ch, hz in _RHYTHM_DEFAULT_PITCH_HZ.items():
         block, fnum = _pitch(hz, 14318180)
         emit(None, 0, -2, ch, 0xa0 + ch, fnum & 255, 'OPL3 rhythm voice',
              device_id=device_id)
@@ -511,7 +638,8 @@ def _rhythm_template(emit, device_id):
              'OPL3 rhythm voice', device_id=device_id)
 
 
-def _project_opll_rhythm(performance, device, emit, losses):
+def _project_opll_rhythm(performance, device, emit, losses,
+                         rhythm_tl_offset=_RHYTHM_TL_OFFSET):
     events = [e for e in performance.percussion if e.device_id == device.device_id]
     if not events:
         return
@@ -527,6 +655,13 @@ def _project_opll_rhythm(performance, device, emit, losses):
         actions.append((e.start_sample, 1, e))
         actions.append((stop, 0, e))
     actions.sort(key=lambda row: (row[0], row[1]))
+    # Whether the source ever wrote a rhythm channel pitch.
+    # Hand-made performances (tests, blueprint-derived input)
+    # carry no controls at all and take the default pitches;
+    # a real song keeps its unwritten channels at fnum 0.
+    observed = any(ch in snapshot for _at, snapshot in pitches
+                   for ch in (6, 7, 8))
+    pitched, pitch_state = set(), {}
     mask = 0
     for sample, is_start, e in actions:
         bit = bits[e.instrument_family]
@@ -537,40 +672,70 @@ def _project_opll_rhythm(performance, device, emit, losses):
                 emit(None, at, -0.5, 6, _RHYTHM_TL[e.instrument_family],
                      max(0, min(63, rhythm_level(e.instrument_family, level)
                                 + _RHYTHM_TL_SHIFT.get(e.instrument_family, 0)
-                                + _RHYTHM_TL_OFFSET)),
+                                + rhythm_tl_offset)),
                      'OPL3 rhythm level', device_id=device.device_id)
             if not e.volume_curve:
                 losses['opll_rhythm_level_unobserved'] += 1
-            fixed = _RHYTHM_KIT_PITCH_HZ.get(e.instrument_family, ())
-            for pch, hz in fixed:
-                block2, fnum2 = _pitch(hz, 14318180)
-                emit(None, e.start_sample, -0.5, pch, 0xa0 + pch,
-                     fnum2 & 255, 'OPL3 rhythm pitch',
-                     device_id=device.device_id)
-                emit(None, e.start_sample, -0.5, pch, 0xb0 + pch,
-                     (block2 << 2) | (fnum2 >> 8), 'OPL3 rhythm pitch',
-                     device_id=device.device_id)
-            ch = _RHYTHM_PITCH_CH.get(e.instrument_family)
-            if ch is not None and all(pch != ch for pch, _ in fixed):
+            if e.start_sample not in pitched:
+                pitched.add(e.start_sample)
                 state = {}
                 for at, snapshot in pitches:
                     if at > e.start_sample:
                         break
                     state = snapshot
-                fnum, block = state.get(ch, (None, None))
-                if fnum is None:
-                    losses['opll_rhythm_pitch_unobserved'] += 1
-                else:
-                    clock = device.clock_hz or 3579545
-                    hz = fnum * clock / 72 * 2 ** block / 2 ** 19
-                    block2, fnum2 = _pitch(hz, 14318180)
-                    emit(None, e.start_sample, -0.5, ch, 0xa0 + ch, fnum2 & 255,
-                         'OPL3 rhythm pitch', device_id=device.device_id)
-                    emit(None, e.start_sample, -0.5, ch, 0xb0 + ch,
-                         (block2 << 2) | (fnum2 >> 8), 'OPL3 rhythm pitch',
+                clock = device.clock_hz or 3579545
+                for ch in (6, 7, 8):
+                    fnum, block = state.get(ch, (None, None))
+                    if fnum is None and observed:
+                        # The driver has not written this channel
+                        # (yet): on the source chip it still holds
+                        # fnum 0, and that state has a sound of its
+                        # own -- ILCITY's CYM, whose ch8 is never
+                        # written, measured far closer to fnum 0
+                        # than to any substituted pitch.  A channel
+                        # written only in part needs no special
+                        # case: the snapshot fills the missing byte
+                        # with 0, which is the register's state.
+                        block2, fnum2 = 0, 0
+                    elif fnum is None:
+                        block2, fnum2 = _pitch(
+                            _RHYTHM_DEFAULT_PITCH_HZ[ch], 14318180)
+                    elif fnum == 0:
+                        block2, fnum2 = 0, 0
+                    else:
+                        hz = fnum * clock / 72 * 2 ** block / 2 ** 19
+                        block2, fnum2 = _pitch(hz, 14318180)
+                    emit(None, e.start_sample, -0.5, ch, 0xa0 + ch,
+                         fnum2 & 255, 'OPL3 rhythm pitch',
                          device_id=device.device_id)
+                    emit(None, e.start_sample, -0.5, ch, 0xb0 + ch,
+                         (block2 << 2) | (fnum2 >> 8),
+                         'OPL3 rhythm pitch', device_id=device.device_id)
+                pitch_state[e.start_sample] = state
+            if _RHYTHM_PITCH_CH[e.instrument_family] not in pitch_state[e.start_sample]:
+                losses['opll_rhythm_pitch_unobserved'] += 1
+            keyoff = _RHYTHM_KEYOFF_RR.get(e.instrument_family)
+            if keyoff:
+                # Undo the previous hit's key-off RR.  The writer's
+                # dedup drops this when nothing changed it, and its
+                # loop-point cache clear keeps the first hit of a
+                # repeat honest even when the song ended on RR 7.
+                slot, register, _rr = keyoff
+                fields = _RHYTHM_KIT[slot]
+                emit(None, e.start_sample, -0.5, slot[0], register,
+                     (fields['sl'] << 4) | fields['rr'],
+                     'OPL3 rhythm release', device_id=device.device_id)
             mask |= bit
         else:
+            keyoff = _RHYTHM_KEYOFF_RR.get(e.instrument_family)
+            if keyoff:
+                # Ahead of the hit setup (-0.5) on purpose: when a
+                # re-hit lands on the key-off's own sample, the
+                # restore above has to be the write that stands.
+                slot, register, rr = keyoff
+                emit(None, sample, -0.75, slot[0], register,
+                     (_RHYTHM_KIT[slot]['sl'] << 4) | rr,
+                     'OPL3 rhythm release', device_id=device.device_id)
             mask &= ~bit
         emit(None, sample, 0, 6, 0xbd, 0xe0 | mask, 'OPL3 rhythm key',
              device_id=device.device_id)

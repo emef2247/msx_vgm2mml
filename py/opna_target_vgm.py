@@ -50,7 +50,7 @@ from native_imports.opna import register_role
 from native_imports.source import analyze_source
 from native_imports.vgm_io import read_vgm_bytes
 from opn2_target_vgm import (OPM4MHZ_CLOCK, OPNA_CLOCK, TARGET_CLOCK,
-                             write_vgm)
+                             _record_preparation, write_vgm)
 
 
 # LFO rate mapping for the OPNA: same derivation as the OPN2
@@ -656,19 +656,21 @@ def convert(source, outdir, *, force=False, layered=False, target='makoto',
         writer.writeheader()
         writer.writerows(pass_rows)
     target_file = outdir / f'{stem}.target.vgm'
-    write_vgm(merged, target_file, end=bundle['source_end_sample'],
+    preparation = write_vgm(merged, target_file, end=bundle['source_end_sample'],
               loop_start=loop_start, loop_event_id=loop_event_id,
               prefix=block, opm_clock=opm_clock)
     layer_target, layer_target_writes = None, 0
+    layer_preparation = None
     if layered:
         layer_merged = sorted(opm_rows + nonfm_rows + fm_pass_rows,
                               key=lambda r: (r['source_vgmticks'],
                                              r.get('sort_rank', 1)))
         layer_target = outdir / f'{stem}.layer.target.vgm'
-        write_vgm(layer_merged, layer_target, end=bundle['source_end_sample'],
+        layer_preparation = write_vgm(layer_merged, layer_target, end=bundle['source_end_sample'],
                   loop_start=loop_start, loop_event_id=loop_event_id,
                   prefix=block, opm_clock=opm_clock)
         layer_target_writes = len(layer_merged)
+    _record_preparation(losses, preparation, layer_preparation)
     summary = dict(source=str(source), source_sha256=bundle['source_sha256'],
                    active_chips=list(bundle['active_chips']),
                    opna_clock_hz=clock_raw & 0x3fffffff,
@@ -685,7 +687,8 @@ def convert(source, outdir, *, force=False, layered=False, target='makoto',
                    layered=layered,
                    layer_target_vgm=(layer_target.name if layer_target else None),
                    layer_target_writes=layer_target_writes,
-                   losses=losses,
+                   losses=losses, preparation=preparation,
+                   layer_preparation=layer_preparation,
                    loop=dict(status=loop.get('status'), start_sample=loop_start))
     (outdir / f'{stem}.opna_target.json').write_text(
         json.dumps(summary, indent=2) + '\n', encoding='utf-8')

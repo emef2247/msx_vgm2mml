@@ -11,7 +11,7 @@ OPLL_LEVEL={'BD':(0x36,0),'SD':(0x37,0),'HH':(0x37,4),'TOM':(0x38,4),'CYM':(0x38
 
 def project_rhythm(performance, *, makoto=False, opll_pcm=False,
                    opll_fm=False, opna_rhythm=False, opl3_rhythm=False,
-                   soundcore_levels=False, opna_rhythm_tl_offset=30):
+                   soundcore_levels=False, opna_rhythm_tl_offset=0):
     devices={d.device_id:d for d in performance.devices}
     controls={c.control_id:c for c in performance.controls}
     rows=[];losses=Counter()
@@ -64,13 +64,16 @@ def project_rhythm(performance, *, makoto=False, opll_pcm=False,
                         if dict(c.parameters)['register']==0x18+list(OPNA_BITS).index(event.instrument_family) and event.start_sample<=c.sample and (event.stop_sample is None or c.sample<event.stop_sample):
                             actions.append((c.sample,c.order,'level',event))
         if to_opna:
-            # Cartridge level correction (owner's decision,
-            # 2026-11-21): the rhythm unit sits 30 total-level
-            # steps of 0.75 dB (about -22.5 dB) below the
-            # no-attenuation value in every level mode.  The
-            # SoundCore mode's extra drop was folded into this
-            # base, so its output is unchanged.  The step count is
-            # the --v-offset-opna-rhythm value (default 30).
+            # No cartridge level correction by default (owner's
+            # decision, 2026-12-19): the rhythm unit's total level
+            # is the no-attenuation value 3Fh, and the per-instrument
+            # levels below carry the song's own attenuation alone.
+            # From 2026-11-21 this lane sat 30 total-level steps of
+            # 0.75 dB (about -22.5 dB) below 3Fh in every level mode,
+            # the same pull the PCM lane shed earlier on 2026-12-19;
+            # Misato still sounded too quiet beside it.  The step
+            # count stays as the hidden --v-offset-opna-rhythm value
+            # (default 0), so 30 restores the old level.
             total=max(0,min(0x3F,0x3F-opna_rhythm_tl_offset))
             rows.append(dict(sample=0,order=-1,command=bytes((0x56,0x11,total)),
                 unit_id='',device_id=device.device_id,source_indices=(),

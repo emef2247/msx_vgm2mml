@@ -266,7 +266,22 @@ def main():
 # same laws as the C header; the projector applies them and
 # computes custom patches with a port of four_op().  LFO bridge:
 # the OPLL vibrato rate measured through the OPM bridge is
-# 5.76 Hz (LFRQ 0xCB at 3.579545 MHz, PMD 86 / AMD 16).
+# 5.76 Hz (LFRQ 0xCB at 3.579545 MHz, PMD 16 / AMD 16).
+#
+# Those depths need their history, because the obvious numbers
+# are wrong.  The bridge emitter had 19h's latch bit reversed
+# until 2026-12-18 -- bit 7 set is PMD, clear is AMD -- so the
+# old constants (pmd=16, amd=16) actually played as PMD 16 and
+# AMD 86, and every fitting and listening check since heard
+# that.  PMS 5 was chosen against PMD 16's roughly +/-10 cents;
+# fixing the bit alone would have handed nine voices +/-56
+# cents, five times the vibrato anybody approved.  So PMD is
+# now written as the 16 the fitting really used, byte for byte
+# the same vibrato, while AMD returns to the 16 that was always
+# intended: about 6 dB of tremolo at AMS 2 instead of the
+# roughly 32 dB the swap produced.  That second half is a real
+# sound change, and it touches only the AM voices -- Vibraphone,
+# SynthBass, and custom patches with AM on.
 SYNTH_MOD_EG_OVERRIDE = {'d1r': 11, 'd2r': 4, 'sl': 6}
 
 
@@ -306,7 +321,7 @@ def _target_json(target, chip, clock, pms, ams, trims, rhythm):
            'lfo': {'hz': 5.76, 'pms': pms, 'ams': ams},
            'voices': voices, 'rhythm': rhythm}
     if target == 'sfg01':
-        doc['lfo'].update(pmd=86, amd=16, lfrq=0xCB)
+        doc['lfo'].update(pmd=16, amd=16, lfrq=0xCB)
     if target == 'makoto':
         doc['fit_note'] = ('Voices fitted against IKAOPLL renders '
                        'of a low-extended 8-note probe set.  The '

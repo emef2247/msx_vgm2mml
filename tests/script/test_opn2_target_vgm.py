@@ -28,6 +28,18 @@ def vgm(commands):
     return bytes(raw)
 
 
+def music_events(raw, summary):
+    """The song's own writes, behind the file-head preparation.
+
+    The preparation mutes every TL and SSG volume before musical
+    zero, so a check about what the projection wrote has to start
+    where the music does; test_fm_init pins the preparation
+    itself.
+    """
+    zero = summary['preparation']['samples']
+    return [e for e in command_times(raw) if e.vgmticks >= zero]
+
+
 PHRASE = bytes((
     0x52, 0x30, 0x71, 0x52, 0x40, 0x23, 0x52, 0xa4, 0x22,
     0x52, 0xa0, 0x69, 0x52, 0xb0, 0x37, 0x52, 0x28, 0xf0,
@@ -148,7 +160,7 @@ class Opn2TargetVgmTests(unittest.TestCase):
         self.assertEqual(total, summary['dac']['dram_bytes'])
         self.assertEqual(size, 8 + total)
         self.assertEqual(struct.unpack_from('<I', raw, 0x58)[0], 3579545)
-        events = list(command_times(raw))
+        events = music_events(raw, summary)
         self.assertFalse(any(e.command == 0x57 for e in events))
         starts = [e for e in events if e.command == 0x5C
                   and raw[e.address + 1] == 0x07
@@ -281,8 +293,7 @@ class Opn2DcsgTargetTests(unittest.TestCase):
         self.assertIn('opna', bundle['active_chips'])
         # native_imports has no AY domain, so the PSG lane is checked
         # on the raw command stream instead of via inspect_source.
-        from native_imports.vgm_timing import command_times
-        events = list(command_times(raw))
+        events = music_events(raw, summary)
         from collections import Counter
         counts = Counter(e.command for e in events)
         # Port 0 also carries the OPNA FM lane under the makoto
@@ -460,8 +471,9 @@ class Opn2OpnaLawTests(unittest.TestCase):
 
     def opna_writes(self, out):
         raw = (out / 'authored.target.vgm').read_bytes()
+        summary = json.loads((out / 'authored.opn2_opm.json').read_text())
         return [(raw[e.address + 1], raw[e.address + 2])
-                for e in command_times(raw) if e.command == 0x56]
+                for e in music_events(raw, summary) if e.command == 0x56]
 
     def test_law_off_by_default_keeps_state_values(self):
         summary, out = self.convert(vgm(LAW_PHRASE))
@@ -538,7 +550,7 @@ class Opn2OpnaLawTests(unittest.TestCase):
         summary, out = self.convert(vgm(phrase), opna_law=True)
         raw = (out / 'authored.target.vgm').read_bytes()
         by_command = {0x56: [], 0x57: []}
-        for e in command_times(raw):
+        for e in music_events(raw, summary):
             if e.command in by_command:
                 by_command[e.command].append(
                     (raw[e.address + 1], raw[e.address + 2]))

@@ -58,8 +58,9 @@ class MusicalVariantPublicationTests(unittest.TestCase):
         self.render.assert_called_once_with(self.performance, self.output / '_diagnostics/song/vgm_variants',
                                             'song', force=False, dcsg_gain=.25, opna_law=False,
                                             soundcore_levels=False,
-                                            volume_offsets={'opm_melody': 0, 'opm_rhythm': 30,
-                                                            'opna_melody': 0, 'opna_rhythm': 30})
+                                            volume_offsets={'opm_melody': 0, 'opm_rhythm': 0,
+                                                            'opna_melody': 0, 'opna_rhythm': 0,
+                                                            'pcm_rhythm': 0, 'opl3_rhythm': 0})
         products = batch.package_manifest(self.output)['entries']['song.vgm']['published']
         self.assertEqual(set(products), {f'vgm-variants/{p}/song.vgm' for p in export_mgs.VARIANT_PROFILES})
         for name in products:

@@ -145,8 +145,12 @@ def wave_performance(with_boundaries):
                         (('waveform_hex', '7c' * 16 + '84' * 16),))
     parameters = (('score_boundaries', ((22050, ('volume_rise',)),)),) \
         if with_boundaries else ()
+    # The envelope decays, then the boundary resets it: a note
+    # head in the driver's own terms, which the OPM/OPNA
+    # selection keeps (a bare rise with no decay before it would
+    # be shaping, and is covered separately below).
     unit = NativeUnit('u1', 'scc:0', 'tone', 0, 0, 44100, ((0, 440.0),),
-                      ((0, 10), (22050, 12)), ((0, 'v1'),), (), (),
+                      ((0, 12), (11025, 8), (22050, 12)), ((0, 'v1'),), (), (),
                       'melody', parameters)
     return NativePerformance((device,), (unit,), (), (voice,), (), (),
                              44100, '', '')
@@ -274,10 +278,12 @@ class MsxaudioProfileExemptionTests(unittest.TestCase):
 
     def test_msxaudio_matches_legacy_sfg01_does_not(self):
         from musical_variants import project_variant
-        # duty 2, constant volume 8, raised to 12 mid-gate
+        # A clear pitch step mid-gate, without a retrigger: the
+        # OPM selection keeps it as a legato note head, where a
+        # bare volume rise on a pulse would be envelope shaping.
         raw = nes_vgm(nes_write(21, 1) + nes_write(0, 0x98)
                       + nes_write(2, 253) + nes_write(3, 1 << 3)
-                      + nes_wait(22050) + nes_write(0, 0x9c)
+                      + nes_wait(22050) + nes_write(2, 150)
                       + nes_wait(22050))
         carried = self.build(raw, True)
         legacy = self.build(raw, False)
@@ -419,6 +425,254 @@ class HucBoundaryTests(unittest.TestCase):
         self.assertEqual(len(carried), 1)
         self.assertEqual(boundaries_of(carried[0]),
                          ((22050, ('settings_change',)),))
+
+
+def authored(chip, section, *, pitch=((0, 440.0),), volume=((0, 12),),
+             boundaries=(), voice_parameters=(('waveform_hex', '7c' * 16 + '84' * 16),),
+             end=44100, extra_units=()):
+    device = NativeDevice(f'{chip}:0', chip, 0, 3579545)
+    voice = NativeVoice('v1', f'{chip}:0', section, voice_parameters)
+    parameters = (('score_boundaries', boundaries),) if boundaries else ()
+    unit = NativeUnit('u1', f'{chip}:0', section, 0, 0, end, pitch,
+                      volume, ((0, 'v1'),), (), (), 'melody', parameters)
+    return NativePerformance((device,), (unit, *extra_units), (), (voice,),
+                             (), (), end, '', '')
+
+
+class BoundarySelectionTests(unittest.TestCase):
+    """The OPM/OPNA arms re-key note heads, not envelope shaping
+    (2026-12-18).  Smoke level on purpose: the thresholds are
+    listening-tuned, so these cases sit well clear of them."""
+
+    def boundary_rows(self, rows):
+        return [r for r in rows if 'score boundary' in r['reason']]
+
+    def test_attack_staircase_plays_through_on_its_curve_writes(self):
+        # Volume only ever climbs: the boundary is a step of the
+        # software envelope's attack, not a note head.  Its TL
+        # update must still arrive at its own time.
+        performance = authored(
+            'scc', 'tone', volume=((0, 8), (11025, 9), (22050, 10)),
+            boundaries=((22050, ('volume_rise',)),))
+        rows, losses, _ = project_waves(performance, 'opm', 3579545,
+                                        force=True)
+        self.assertEqual(self.boundary_rows(rows), [])
+        self.assertTrue(any(r['sample'] == 22050
+                            and 0x60 <= r['command'][1] < 0x80
+                            for r in rows))
+        self.assertTrue(any(k.startswith('score_boundary_drop')
+                            for k in losses))
+
+    def test_vibrato_step_does_not_rekey(self):
+        performance = authored(
+            'scc', 'tone', pitch=((0, 440.0), (22050, 448.0)),
+            boundaries=((22050, ('pitch_write', 'settings_change')),))
+        rows, _, _ = project_waves(performance, 'opm', 3579545, force=True)
+        self.assertEqual(self.boundary_rows(rows), [])
+        self.assertTrue(any(r['sample'] == 22050
+                            and r['reason'] == 'musical pitch' for r in rows))
+
+    def test_legato_pitch_step_rekeys(self):
+        performance = authored(
+            'nesapu', 'fds', pitch=((0, 440.0), (22050, 660.0)),
+            boundaries=((22050, ('pitch_write',)),))
+        rows, _, _ = project_waves(performance, 'opm', 3579545, force=True)
+        self.assertTrue(self.boundary_rows(rows))
+
+    def test_retrigger_source_bare_rise_is_shaping(self):
+        # A pulse length load already splits the unit, so a volume
+        # rise inside it cannot be a note head.
+        performance = authored(
+            'nesapu', 'pulse', volume=((0, 12), (11025, 6), (22050, 12)),
+            boundaries=((22050, ('volume_rise',)),),
+            voice_parameters=(('duty', 2),))
+        rows, _, _ = project_waves(performance, 'opm', 3579545, force=True)
+        self.assertEqual(self.boundary_rows(rows), [])
+
+    def test_psg_envelope_reset_only_counts_when_the_envelope_sounds(self):
+        for hardware, kept in ((True, True), (False, False)):
+            with self.subTest(hardware=hardware):
+                performance = authored(
+                    'psg', 'tone',
+                    boundaries=((22050, ('hardware_envelope_reset',)),),
+                    voice_parameters=(('mode', 1),
+                                      ('hardware_envelope', hardware)))
+                rows, _, _ = project_waves(performance, 'opm', 3579545,
+                                           force=True, include_psg=True)
+                self.assertEqual(bool(self.boundary_rows(rows)), kept)
+
+    def test_opna_boundary_key_off_uses_port_zero_for_channels_3_to_5(self):
+        # 28h exists on port 0 only, with bit 2 selecting ch3-5.
+        # The boundary key-off used to go to port 1, where the chip
+        # ignores it, so those lanes never articulated.
+        rows, _, _ = project_waves(wave_performance(True), 'opna', 8000000,
+                                   reserved=(0, 1, 2), force=True)
+        hits = {(r['command'], r['reason']) for r in self.boundary_rows(rows)}
+        self.assertIn((bytes((0x56, 0x28, 0x04)),
+                       'score boundary gate end'), hits)
+        self.assertIn((bytes((0x56, 0x28, 0xf4)),
+                       'score boundary gate start'), hits)
+        self.assertFalse(any(r['command'][0] == 0x57
+                             and r['command'][1] == 0x28 for r in rows))
+
+
+class FragmentRemovalTests(unittest.TestCase):
+    """Source enable-toggle fragments don't sound on any FM wave
+    arm (2026-12-18).  The YMF262/Y8950 exemption is about score
+    boundaries, not about these blips, and removing one doesn't
+    bridge the silence around it -- it takes away the blip and the
+    writes stacked in front of the real gate.  Durations here sit
+    well clear of the listening-tuned threshold on both sides."""
+
+    def unit(self, unit_id, start, end, *, device='scc:0', section='tone',
+             channel=0, voice='v1', volume=None, boundaries=()):
+        parameters = (('score_boundaries', boundaries),) if boundaries else ()
+        return NativeUnit(unit_id, device, section, channel, start, end,
+                          ((start, 440.0),),
+                          volume or ((start, 12),), ((start, voice),),
+                          (), (), 'melody', parameters)
+
+    def performance(self, units, chip='scc'):
+        if chip == 'nesapu':
+            device = NativeDevice('nesapu:0', 'nesapu', 0, 1789773)
+            voice = NativeVoice('v1', 'nesapu:0', 'pulse', (('duty', 2),))
+        else:
+            device = NativeDevice('scc:0', 'scc', 0, 3579545)
+            voice = NativeVoice('v1', 'scc:0', 'tone',
+                                (('waveform_hex', '7c' * 16 + '84' * 16),))
+        return NativePerformance((device,), tuple(units), (), (voice,), (),
+                                 (), 44100, '', '')
+
+    def test_fragment_does_not_sound_on_opl3_or_y8950(self):
+        # The Y8950 never sees SCC in a profile, so its case uses an
+        # APU pulse, which is where its fragments actually come from.
+        for target, clock, chip, section in (
+                ('opm', 3579545, 'scc', 'tone'),
+                ('opl3', 14318180, 'scc', 'tone'),
+                ('y8950', 3579545, 'nesapu', 'pulse')):
+            with self.subTest(target=target):
+                kw = dict(device=f'{chip}:0', section=section)
+                fragment = self.unit('u0', 500, 520, **kw)
+                long_unit = self.unit('u1', 2000, 44100, **kw)
+                rows, losses, _ = project_waves(
+                    self.performance((fragment, long_unit), chip), target,
+                    clock, force=True, score_boundaries=False)
+                self.assertFalse(any(r['unit_id'] == 'u0' for r in rows))
+                self.assertEqual(losses['wave_fragment_units_not_sounded'], 1)
+                # Nothing dangles and nothing moves: the real gate
+                # renders exactly as if the fragment had never existed,
+                # silence endpoints included.
+                clean, _, _ = project_waves(
+                    self.performance((long_unit,), chip), target, clock,
+                    force=True, score_boundaries=False)
+                self.assertEqual(rows, clean)
+
+    def test_fragment_policy_and_boundary_policy_stay_apart(self):
+        # A boundary the OPM/OPNA selection would drop (the volume
+        # only ever climbs).  Production callers pass
+        # score_boundaries=False, so the exempt chips must read no
+        # boundary at all while still dropping the fragment; a direct
+        # caller who does ask for boundaries still gets all of them,
+        # which is what widening the selection would have broken.
+        long_unit = self.unit(
+            'u1', 2000, 44100,
+            volume=((2000, 8), (13025, 9), (24050, 10)),
+            boundaries=((24050, ('volume_rise',)),))
+        performance = self.performance((self.unit('u0', 500, 520), long_unit))
+        for target, clock in (('opl3', 14318180), ('y8950', 3579545)):
+            with self.subTest(target=target):
+                rows, losses, _ = project_waves(
+                    performance, target, clock, force=True,
+                    score_boundaries=False)
+                self.assertFalse(any(r['unit_id'] == 'u0' for r in rows))
+                self.assertEqual(losses['wave_fragment_units_not_sounded'], 1)
+                self.assertFalse(any('score boundary' in r['reason']
+                                     for r in rows))
+                asked, _, _ = project_waves(performance, target, clock,
+                                            force=True)
+                self.assertTrue(any('score boundary' in r['reason']
+                                    for r in asked))
+
+    def test_apu_fragment_leaves_no_twin_behind(self):
+        # A doubled APU lane renders each unit twice, so a fragment
+        # that survived would carry a second key-on and the WS4
+        # writes with it.  The unit goes before renditions exist.
+        kw = dict(device='nesapu:0', section='pulse')
+        fragment = self.unit('u0', 500, 520, **kw)
+        long_unit = self.unit('u1', 2000, 44100, **kw)
+        rows, _, _ = project_waves(
+            self.performance((fragment, long_unit), 'nesapu'), 'opl3',
+            14318180, force=True, score_boundaries=False)
+        self.assertFalse(any(500 <= r['sample'] < 2000 for r in rows))
+        # The long unit itself still doubles.
+        self.assertTrue(any('twin' in r['reason'] for r in rows))
+        clean, _, _ = project_waves(self.performance((long_unit,), 'nesapu'),
+                                    'opl3', 14318180, force=True,
+                                    score_boundaries=False)
+        self.assertEqual(rows, clean)
+
+    def test_fragment_only_lane_holds_no_channel(self):
+        # OPL3: the real lanes take the first pairs.  Y8950: two
+        # voices fit at all, so a dead lane ahead of them used to
+        # decide which real lane stayed silent.
+        units = (self.unit('u0', 500, 520, channel=0),
+                 self.unit('u1', 2000, 44100, channel=1),
+                 self.unit('u2', 2000, 44100, channel=2))
+        _, _, allocation = project_waves(self.performance(units), 'opl3',
+                                         14318180, force=True,
+                                         score_boundaries=False)
+        self.assertEqual(allocation, {('scc:0', 1): 0, ('scc:0', 2): 1})
+        kw = dict(device='nesapu:0', section='pulse')
+        units = (self.unit('u0', 500, 520, channel=0, **kw),
+                 self.unit('u1', 2000, 44100, channel=1, **kw),
+                 self.unit('u2', 2000, 44100, channel=2, **kw))
+        rows, losses, allocation = project_waves(
+            self.performance(units, 'nesapu'), 'y8950', 3579545,
+            force=True, score_boundaries=False)
+        self.assertEqual(len(allocation), 2)
+        self.assertNotIn('wave_channel_capacity_units_omitted', losses)
+        self.assertEqual({r['unit_id'] for r in rows}, {'u1', 'u2'})
+
+    def test_short_real_unit_and_psg_fragment_still_sound(self):
+        short = self.unit('u1', 500, 1500)   # about 23 ms, a real note
+        rows, losses, _ = project_waves(self.performance((short,)), 'opl3',
+                                        14318180, force=True,
+                                        score_boundaries=False)
+        self.assertTrue(any(r['unit_id'] == 'u1' for r in rows))
+        self.assertNotIn('wave_fragment_units_not_sounded', losses)
+        # PSG isn't a fragment source on any arm; its short units
+        # keep sounding wherever they did before.
+        device = NativeDevice('psg:0', 'psg', 0, 1789773)
+        voice = NativeVoice('v1', 'psg:0', 'tone', (('mode', 1),))
+        performance = NativePerformance(
+            (device,), (self.unit('u0', 500, 520, device='psg:0'),), (),
+            (voice,), (), (), 44100, '', '')
+        rows, losses, _ = project_waves(performance, 'opl3', 14318180,
+                                        force=True, include_psg=True,
+                                        score_boundaries=False)
+        self.assertTrue(any(r['unit_id'] == 'u0' for r in rows))
+        self.assertNotIn('wave_fragment_units_not_sounded', losses)
+
+    def test_opl3_and_layered_profiles_drop_a_fragment_cluster(self):
+        from musical_variants import project_variant
+        # Two toggles stacked just before the real gate, the GRA2
+        # shape.  Layered used to blip on its YMF262 layer alone.
+        cluster = (self.unit('u0', 1500, 1520), self.unit('u2', 1800, 1820))
+        long_unit = self.unit('u1', 2000, 44100)
+        for profile in ('opl3', 'layered'):
+            with self.subTest(profile=profile):
+                rows, _, losses, _ = project_variant(
+                    self.performance((*cluster, long_unit)), profile,
+                    force=True)
+                self.assertFalse(any(r['unit_id'] in ('u0', 'u2')
+                                     for r in rows))
+                self.assertFalse(any(r['command'][0] in (0x5e, 0x5f)
+                                     and 1500 <= r['sample'] < 2000
+                                     for r in rows))
+                self.assertTrue(losses['wave_fragment_units_not_sounded'])
+                clean, _, _, _ = project_variant(
+                    self.performance((long_unit,)), profile, force=True)
+                self.assertEqual(rows, clean)
 
 
 if __name__ == '__main__':
