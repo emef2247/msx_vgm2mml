@@ -65,11 +65,16 @@ from musical_opl3_target import _command, _pitch
 # numbered M1=0, C1=1, M2=2, C2=3, and shapes numbered
 # (CNT primary << 1) | CNT secondary: 0 is the serial chain, 1
 # two stacks, 2 a carrier beside a chain of three, 3 a carrier,
-# a pair and a carrier.  The common base commit leaves the table
-# empty, so a song that touches algorithms 1-3 says so instead
-# of silently picking a candidate nobody chose.
-VARIANT = None
-ALG_1_3 = {}
+# a pair and a carrier.
+#
+# Candidate 2 through: the input that does not fit drops instead
+# of being rerouted, and the chain that remains is the source's
+# own.  Algorithms 1 and 2 drop M1 and keep C1 into M2 into C2;
+# algorithm 3 drops M1 and C1 and keeps M2 into C2.  Muting the
+# dropped operators inside the serial shape is what leaves that
+# chain exact, and it costs the feedback along with M1.
+VARIANT = 'cand2_through'
+ALG_1_3 = {1: (0, (0,)), 2: (0, (0,)), 3: (0, (0, 1))}
 
 # Register banks hold M1, M2, C1, C2; the chain runs M1, C1, M2,
 # C2.  Every table below speaks logical order.
