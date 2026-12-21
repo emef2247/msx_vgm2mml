@@ -119,6 +119,52 @@ def _tl(operator):
     return 127 if value is None else value
 
 
+def _merged_modulator_tl(algorithm, operators, logical):
+    """Source TL for the retained input of a serial algorithm 1-3.
+
+    2026-12-21 (GENPEI10 low end, adopted after listening): the serial shape
+    keeps every operator, but the direct input the source summed
+    into M2 (algorithm 1) or C2 (2 and 3) no longer arrives
+    there, so the operator that used to receive two modulators
+    receives one.  On GENPEI10's bass that missing input was
+    worth about 4 dB of 500-2000 Hz body against the fundamental
+    in an IKAOPM RTL single note, and restoring the retained
+    input by the power sum of the two source inputs landed on
+    the original (-28.0 against -28.7 dB) while the fundamental
+    itself barely moved.  This is a restoration of modulation
+    amount the source had, not a bass boost, and it is not exact
+    conservation either: the lost direct input still sounds
+    through the chain, so the single-note match is the evidence,
+    not the algebra.
+
+    The conservative scope the analysis recommended: the two
+    inputs must share a multiple, because a retained mul-1
+    operator cannot stand in for a lost mul-7 one -- the amount
+    would come back in the wrong partials.  DT2 does not block
+    it, since the YMF262 omits DT2 on modulators and both inputs
+    land on the same pitch there anyway.  A front chain that won
+    outright takes no compensation, and neither does a demoted
+    pair, where the retained operator is not standing in for a
+    sum at all.  Returns None when the rule does not apply.
+    """
+    if algorithm not in _ALG_1_3_FRONT or not operators:
+        return None
+    if _front_chain_wins(algorithm, operators):
+        return None
+    lost, retained = _ALG_1_3_FRONT[algorithm][0]
+    if logical != retained:
+        return None
+    multiples = [1 if operators[i].get('mul') is None
+                 else operators[i].get('mul') for i in (lost, retained)]
+    if multiples[0] != multiples[1]:
+        return None
+    # Power sum in TL steps: TL runs 0.75 dB a step, so two equal
+    # inputs restore 3.01 dB, four steps.
+    difference = _tl(operators[retained]) - _tl(operators[lost])
+    restored = 10 * math.log10(1 + 10 ** (0.75 * difference / 10)) / 0.75
+    return max(0, round(_tl(operators[retained]) - restored))
+
+
 def _front_chain_wins(algorithm, operators):
     """True when the front input is clearly the body."""
     if algorithm not in _ALG_1_3_FRONT or not operators:
@@ -514,16 +560,21 @@ def project_4op_opl3(performance):
                          unit_id=unit.unit_id, device_id=unit.device_id,
                          source_indices=unit.source_indices, reason=reason))
 
-    def total_level(voice, algorithm, logical, muted, level):
+    def total_level(voice, algorithm, logical, muted, level, form=None):
         if muted:
             return 63
         tl = voice['operators'][logical].get('tl')
         tl = 127 if tl is None else tl
+        if form == '4op':
+            merged = _merged_modulator_tl(algorithm, voice['operators'],
+                                          logical)
+            if merged is not None:
+                tl = merged
         if logical in _CARRIERS[algorithm]:
             tl += level or 0
         return _law_tl(tl)
 
-    def emit_operator(unit, sample, voice, algorithm, entry, level):
+    def emit_operator(unit, sample, voice, algorithm, entry, level, form):
         logical, channel, slot, muted = entry
         op = dict(voice['operators'][logical])
         if muted:
@@ -549,7 +600,7 @@ def project_4op_opl3(performance):
              (egt << 5) | ((1 if (op.get('ks') or 0) >= 2 else 0) << 4)
              | multiple, 'OPL3 4-op voice operator flags')
         emit(unit, sample, -0.5, channel, 0x40 + offset,
-             total_level(voice, algorithm, logical, muted, level),
+             total_level(voice, algorithm, logical, muted, level, form),
              'OPL3 4-op voice operator level')
         emit(unit, sample, -0.5, channel, 0x60 + offset,
              (_law_ar(op.get('ar')) << 4) | _law_dr(op.get('d1r'), op.get('ks')),
@@ -607,6 +658,10 @@ def project_4op_opl3(performance):
                     if any(o.get('dt2') for i, o in enumerate(operators)
                            if i not in references):
                         losses['opl3_4op_dt2_other_omitted_units'] += 1
+                    if (form == '4op' and any(
+                            _merged_modulator_tl(algorithm, operators, i)
+                            is not None for i in range(4))):
+                        losses['opl3_4op_merged_modulator_restored_units'] += 1
                     if algorithm in (1, 2, 3):
                         losses['opl3_4op_front_chain_units'
                                if _front_chain_wins(algorithm, operators)
@@ -627,7 +682,7 @@ def project_4op_opl3(performance):
                     for _pitch_channel, entries, connections, _ref in layout:
                         for entry in entries:
                             emit_operator(unit, sample, voice, algorithm,
-                                          entry, level)
+                                          entry, level, form)
                         for channel, cnt, feedback in connections:
                             depth = (voice.get('feedback') or 0) if feedback else 0
                             emit(unit, sample, -0.5, channel,
