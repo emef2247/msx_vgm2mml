@@ -37,7 +37,7 @@ construction rather than patched around.
 Parameter values travel by the measured December law the
 listening material used, not by identity: TL is near-identity
 until the YMF262's floor, AR halves, the decays take the
-KS-aware rate law below, SL gains one step,
+KS-aware rate law below, SL is D1L as it stands,
 RR carries as a value, and KS becomes the one-bit KSR by a
 threshold.  The source volume curve attenuates the source
 carriers only, before the TL law, exactly as the source register
@@ -220,7 +220,18 @@ def _law_dr(value, ks=0):
 
 
 def _law_sl(value):
-    return min(15, (value or 0) + 1)
+    # D1L as it stands.  The +1 this used to add put the floor
+    # 3 dB deep everywhere, which the recording analysis flagged
+    # and the decay law then made impossible to ignore: with the
+    # first decay no longer running two to four times fast, a
+    # D1L=0 operator spent half a second crossing that invented
+    # 3 dB at the slow DR before the source's fast D2R was allowed
+    # to start, so GENPEI03's intro kept 1-4 kHz about 10 dB
+    # hotter than the OPM recording.  The source starts its second
+    # decay from the peak when D1L=0, and now the YMF262 does too.
+    # Sustain levels rise by 3 dB wherever D1L was under 15, which
+    # is a level change the owner should hear as its own commit.
+    return min(15, value or 0)
 
 
 def _operator(raw):
