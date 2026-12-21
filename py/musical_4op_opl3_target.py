@@ -294,9 +294,55 @@ def _layout(form, channels, algorithm, operators=None):
              [(channel, cnt, feedback)], 3)]
 
 
+def _demotion_loss(algorithm, operators, level):
+    """What one note loses when its lane drops to a 2-op pair.
+
+    Amplitude, not operator count: each lost component counts at
+    10^(-0.75*TL/20), the source's own TL law, and a chain counts
+    at its bottleneck rather than at its loudest operator.  That
+    distinction is the whole point -- a TL3 M1 behind a TL56 C1
+    looks precious operator by operator and costs almost nothing
+    to drop, while a TL24 C1 in a four-operator body is the body.
+    A lost carrier takes the note's volume level as well, because
+    the source level curve attenuated it; a lost modulator does
+    not.  Envelopes stay out of it.  A deep sustain floor behind a
+    slow first decay is still near its peak for most of a note, so
+    discounting by D1L would call live gloss dead.
+    """
+    def amp(logical, carrier=False):
+        tl = _tl(operators[logical]) + ((level or 0) if carrier else 0)
+        return 10 ** (-0.75 * max(0, tl) / 20)
+    if algorithm == 0:
+        return amp(1)
+    if algorithm == 1:
+        return amp(0) + amp(1)
+    if algorithm == 2:
+        return (amp(1) + amp(2) if _front_chain_wins(algorithm, operators)
+                else amp(0) + amp(1))
+    if algorithm == 3:
+        return (amp(0) + amp(2) if _front_chain_wins(algorithm, operators)
+                else amp(1))
+    if algorithm == 4:
+        return amp(1, carrier=True)
+    if algorithm == 5:
+        return amp(1, carrier=True) + amp(2, carrier=True)
+    if algorithm == 6:
+        return amp(1, carrier=True)
+    return amp(0, carrier=True) + amp(1, carrier=True)
+
+
 def _lane_facts(units, voices):
     algorithms = set()
+    loss = 0.0
     for unit in units:
+        voice = _voice(voices.get(_at(unit.voice_curve,
+                                      unit.start_sample)))
+        if voice:
+            loss += ((unit.end_sample - unit.start_sample)
+                     * _demotion_loss(voice.get('algorithm') or 0,
+                                      voice['operators'],
+                                      _at(unit.volume_curve,
+                                          unit.start_sample)))
         times = sorted({unit.start_sample,
                         *(at for at, _ in unit.voice_curve
                           if unit.start_sample <= at < unit.end_sample)})
@@ -307,6 +353,7 @@ def _lane_facts(units, voices):
     return dict(
         algorithms=algorithms,
         notes=len(units),
+        demotion_loss=loss,
         sounding=sum(u.end_sample - u.start_sample for u in units),
         noise=any(dict(u.parameters).get('noise_enabled_observed')
                   for u in units))
@@ -321,10 +368,18 @@ def _allocate(lanes):
     that never leaves algorithms 4, 6 and 7 is exact as two 2-op
     channels, and the OPM noise lane is not a four-op voice in
     any meaningful sense.  Only lanes still overflowing after
-    that demote, whole lane at a time, to the last stage in one
-    leftover channel, fewest notes first.  Every lane stays
-    audible; what a demoted lane loses is its front operators,
-    not its place in the song.
+    that demote, whole lane at a time, to a 2-op pair in one
+    leftover channel, cheapest lane first.  Fewest notes used to
+    decide this, and the recordings showed what that costs: a
+    lane can be quiet in note count and still carry the body
+    (GENPEI07's four-operator stack, GENPEI13's bass), while a
+    busy lane whose front operators are already dead keeps a
+    group it cannot use.  _demotion_loss prices what the pair
+    actually throws away, gate time included, so the group goes
+    where it still does something.  Ties fall back to fewest
+    notes, then sounding time.  Every lane stays
+    audible; what a demoted lane loses is operators, not its
+    place in the song.
     """
     forms = {}
     overflow = len(lanes) - len(PAIRS)
@@ -344,7 +399,8 @@ def _allocate(lanes):
             if lane not in forms and lanes[lane]['noise']:
                 forms[lane] = '2op_last_stage'
         rest = sorted((lane for lane in lanes if lane not in forms),
-                      key=lambda lane: (lanes[lane]['notes'],
+                      key=lambda lane: (lanes[lane]['demotion_loss'],
+                                        lanes[lane]['notes'],
                                         lanes[lane]['sounding'], lane))
         for lane in rest:
             if len(forms) >= overflow:
