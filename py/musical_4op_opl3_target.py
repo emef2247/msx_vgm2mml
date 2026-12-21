@@ -138,6 +138,34 @@ _OFFSETS = [0, 1, 2, 8, 9, 10, 16, 17, 18]
 _CARRIERS = ((3,), (3,), (3,), (3,), (1, 3), (1, 2, 3), (1, 2, 3),
              (0, 1, 2, 3))
 _DT2_CENTS = (0, 600, 781, 950)
+# The YMF262 has no multiples of 11, 13 or 14; its register
+# values run 0.5, 1..10, 10, 12, 12, 15, 15.  On a modulator the
+# nearest value only moves a partial, but on the pitch reference
+# it moves the whole voice (a mul-13 carrier sat 138 cents low
+# in GENPEI), so the channel pitch takes the ratio back, exactly
+# as it already does for carrier DT2.  The modulators share that
+# channel pitch and move with it, which is the same trade DT2
+# folding makes: the carrier lands where the source put it.
+_MUL_REGISTER = {11: 12, 13: 12, 14: 15}
+_MUL_RATIO = {0: 0.5, 11: 10, 12: 12, 13: 12, 14: 15, 15: 15}
+
+
+def _law_mul(multiple):
+    multiple = 1 if multiple is None else multiple
+    return _MUL_REGISTER.get(multiple, multiple)
+
+
+def _pitch_ratio(operator):
+    """Channel pitch correction for the reference operator."""
+    multiple = operator.get('mul')
+    multiple = 1 if multiple is None else multiple
+    source = 0.5 if multiple == 0 else multiple
+    register = _law_mul(multiple)
+    actual = _MUL_RATIO.get(register, register)
+    cents = _DT2_CENTS[operator.get('dt2') or 0]
+    return source / actual * 2 ** (cents / 1200)
+
+
 _CLOCK = 14318180
 
 # Measured 2026-12-08: IKAOPM's TL law is the textbook 0.75 dB
@@ -490,10 +518,7 @@ def project_4op_opl3(performance):
         if muted:
             op.update(ar=0, d1r=0, d1l=15, rr=15)
         offset = _OFFSETS[channel % 9] + 3 * slot
-        multiple = op.get('mul')
-        multiple = 1 if multiple is None else multiple
-        if multiple in (11, 13, 14):
-            multiple = 15 if multiple == 14 else 12
+        multiple = _law_mul(op.get('mul'))
         # D2R experiment (2026-12-21): an operator with D2R uses
         # EGT=0, so the YMF262 keeps decaying past the sustain
         # level at the rate in the RR field, and that field takes
@@ -608,15 +633,15 @@ def project_4op_opl3(performance):
                                                  muted, level),
                                      'OPL3 4-op carrier level')
                 # A voice change re-pitches even at the same Hz:
-                # the folded DT2 belongs to the voice, not the
-                # pitch curve.  The A0/B0 pair always travels
+                # the folded DT2 and multiple belong to the voice,
+                # not the pitch curve.  The A0/B0 pair always travels
                 # together, which is the natural form for an FM
                 # projection and the form the writer protects.
                 if hz != previous[2] or voice_id != previous[0]:
                     for pitch_channel, _e, _c, reference in layout:
-                        cents = _DT2_CENTS[
-                            voice['operators'][reference].get('dt2') or 0]
-                        block, fnum = _pitch(hz * 2 ** (cents / 1200), _CLOCK)
+                        block, fnum = _pitch(
+                            hz * _pitch_ratio(voice['operators'][reference]),
+                            _CLOCK)
                         state[pitch_channel] = (block, fnum)
                         emit(unit, sample, -0.5, pitch_channel,
                              0xa0 + pitch_channel % 9, fnum & 255,
