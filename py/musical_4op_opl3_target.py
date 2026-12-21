@@ -9,10 +9,16 @@ sounds beside the original, so pitch and gate times matter more
 than timbre -- and the plain opl3 profile falls out of the same
 projection, which is how the layer gets heard alone.
 
-Algorithms 0 and 4 exist exactly on the YMF262.  Algorithms 5
-and 6 use shape 3 with M2, M1, C1, C2 in op1..op4, which keeps
-all three carriers sounding as themselves and pays with the
-feedback, because feedback only exists on op1; algorithm 7 uses
+Algorithms 0 and 4 exist exactly on the YMF262.  Algorithm 5
+fans one modulator out to three carriers, which no four-op
+shape does, so it spends leftover channels the allocation did
+not need on copies of M1 -- feedback included -- and only
+falls back to shape 3 (two plain sines, no feedback) when no
+spare is free; that fallback is what turned Fantasy Zone's
+mul-15 FB7 hat into a thin metallic tone.  Algorithm 6 keeps
+shape 3 with M2, M1, C1, C2 in op1..op4, because there the
+connection really is exact and only the feedback goes,
+feedback existing only on op1; algorithm 7 uses
 shape 3 in logical order, where C1 stops sounding as itself and
 becomes M2's modulator, since no four-op shape has four carriers.
 Algorithms 1-3 have no such answer: each sums two modulators
@@ -318,7 +324,12 @@ def _group_shape(algorithm, operators=None):
     return 3, (), (0, 1, 2, 3)
 
 
-def _layout(form, channels, algorithm, operators=None):
+def _alg5_copy(channel, carrier):
+    return (channel, [(0, channel, 0, False), (carrier, channel, 1, False)],
+            [(channel, 0, True)], carrier)
+
+
+def _layout(form, channels, algorithm, operators=None, extras=(), expand=False):
     """The chip voices one note takes, in the lane's fixed form.
 
     Each voice is (pitch channel, [(logical, channel, slot,
@@ -328,6 +339,47 @@ def _layout(form, channels, algorithm, operators=None):
     secondary's, and only the primary ever takes a pitch or a
     key, because the chip ignores the secondary's A0/B0.
     """
+    if algorithm == 5 and expand and form != '2op_exact':
+        # Algorithm 5 is one modulator driving three carriers, and
+        # no four-op shape fans out: the three-carrier shape this
+        # used to take modulated one carrier, left the other two
+        # as plain sines at their carrier pitches, and lost the
+        # feedback with M1's move to op2.  On a melodic patch that
+        # only thins the gloss, but the classic drum patch (M1 and
+        # all three carriers at mul 15, FB7, Fantasy Zone's hat)
+        # is noise made entirely of that fan-out, and two sines
+        # plus one unfeedbacked pair came out as a thin metallic
+        # tone 18 dB short above 6 kHz against the IKAOPM render.
+        # Leftover channels the allocation did not need fix it
+        # without inventing anything: each spare carries a copy
+        # of M1 -- feedback included, because a plain 2-op
+        # channel's op1 is where feedback lives -- driving one
+        # carrier, which is the source connection itself.  Two
+        # spares make the note exact in topology; one spare still
+        # keeps all three carriers modulated, with the group's
+        # second stack carrying the copy that cannot have
+        # feedback.  C2 stays in the lane's own channel(s), so the
+        # pitch reference and its DT2/multiple fold do not move,
+        # and each spare folds its own carrier.
+        if form == '4op' and extras:
+            primary, secondary = channels
+            if len(extras) >= 2:
+                entries = [(0, primary, 0, False), (3, primary, 1, False),
+                           (1, secondary, 0, True), (2, secondary, 1, True)]
+                voices = [(primary, entries,
+                           [(primary, 0, True), (secondary, 1, False)], 3)]
+                return voices + [_alg5_copy(extras[0], 1),
+                                 _alg5_copy(extras[1], 2)]
+            entries = [(0, primary, 0, False), (3, primary, 1, False),
+                       (0, secondary, 0, False), (2, secondary, 1, False)]
+            return [(primary, entries,
+                     [(primary, 0, True), (secondary, 1, False)], 3),
+                    _alg5_copy(extras[0], 1)]
+        if form != '4op' and extras:
+            voices = [_alg5_copy(channels[0], 3)]
+            # _alg5_copy's reference is the carrier, 3 here, as before
+            return voices + [_alg5_copy(ch, c) for ch, c in
+                             zip(extras, (1, 2))]
     if form == '4op':
         primary, secondary = channels
         shape, muted, order = _group_shape(algorithm, operators)
@@ -497,6 +549,7 @@ def _demotion_loss(algorithm, operators, level, gate):
 def _lane_facts(units, voices):
     algorithms = set()
     loss = 0.0
+    alg5_weight = 0.0
     for unit in units:
         voice = _voice(voices.get(_at(unit.voice_curve,
                                       unit.start_sample)))
@@ -505,6 +558,29 @@ def _lane_facts(units, voices):
                 voice.get('algorithm') or 0, voice['operators'],
                 _at(unit.volume_curve, unit.start_sample),
                 (unit.end_sample - unit.start_sample) / 44100)
+            if (voice.get('algorithm') or 0) == 5 and \
+                    _tl(voice['operators'][0]) < 64:
+                # What the fan-out is worth on this lane: the two
+                # carriers a pair would drop, envelope included.
+                # A zero-length unit prices at zero, so the
+                # crushed performance at time 0 in some packs
+                # cannot claim a spare channel for a lane that
+                # never plays algorithm 5 in the song, and a dead
+                # M1 (TL 64 and up) does not either, because its
+                # carriers really are sines in the source.
+                # Scaled by M1's own amplitude, because what a
+                # missing spare costs is the modulation: a drum
+                # whose M1 sits at TL 0 loses its whole noise to
+                # two plain sines, while a melodic patch with M1
+                # at TL 35 only loses gloss, and carrier-seconds
+                # alone would hand the spares to whichever lane
+                # holds its notes longest (Fantasy Zone 03 and 13
+                # both did exactly that before this factor).
+                alg5_weight += _demotion_loss(
+                    5, voice['operators'],
+                    _at(unit.volume_curve, unit.start_sample),
+                    (unit.end_sample - unit.start_sample) / 44100) * \
+                    10 ** (-0.75 * _tl(voice['operators'][0]) / 20)
         times = sorted({unit.start_sample,
                         *(at for at, _ in unit.voice_curve
                           if unit.start_sample <= at < unit.end_sample)})
@@ -516,6 +592,7 @@ def _lane_facts(units, voices):
         algorithms=algorithms,
         notes=len(units),
         demotion_loss=loss,
+        alg5_weight=alg5_weight,
         sounding=sum(u.end_sample - u.start_sample for u in units),
         noise=any(dict(u.parameters).get('noise_enabled_observed')
                   for u in units))
@@ -585,7 +662,29 @@ def _allocate(lanes):
         raise ValueError(
             'OPM/OPNA lanes exceed what one YMF262 can keep audible '
             f'({len(lanes)} lanes, six groups and six leftover channels)')
-    return allocation
+    # Leftover channels nobody needed go to algorithm 5's fan-out
+    # (see _layout).  This only ever spends channels the forms
+    # above left free, so no lane changes form, no group moves,
+    # and a song without algorithm 5 -- or without a spare --
+    # allocates exactly as before.  One spare per lane first, in
+    # order of what the fan-out is worth, because the first spare
+    # restores a whole modulated carrier while the second only
+    # gives the group's middle copy its feedback back (on a
+    # demoted lane both restore a carrier, which the same order
+    # still serves first).
+    spares = list(leftover)
+    extras = {lane: [] for lane in allocation}
+    ranked = sorted(
+        (lane for lane in allocation
+         if allocation[lane][0] != '2op_exact'
+         and lanes[lane].get('alg5_weight')),
+        key=lambda lane: (-lanes[lane]['alg5_weight'], lane))
+    for _round in range(2):
+        for lane in ranked:
+            if spares and len(extras[lane]) == _round:
+                extras[lane].append(spares.pop(0))
+    return {lane: (form, channels, tuple(extras[lane]))
+            for lane, (form, channels) in allocation.items()}
 
 
 def project_4op_opl3(performance):
@@ -610,7 +709,7 @@ def project_4op_opl3(performance):
              for lane, lane_units in by_lane.items()}
     allocation = _allocate(facts)
     mask = 0
-    for form, channels in allocation.values():
+    for form, channels, _extras in allocation.values():
         if form == '4op':
             mask |= 1 << PAIRS.index(channels)
     if mask:
@@ -620,9 +719,10 @@ def project_4op_opl3(performance):
                          reason='OPL3 four-op pair enable'))
     plan = {}
     for lane in sorted(allocation):
-        form, channels = allocation[lane]
+        form, channels, extras = allocation[lane]
         plan[str(lane)] = dict(
             form=form, channels=list(channels),
+            alg5_channels=list(extras),
             algorithms=sorted(facts[lane]['algorithms']),
             notes=facts[lane]['notes'], noise=facts[lane]['noise'])
         if form == '2op_last_stage':
@@ -694,7 +794,7 @@ def project_4op_opl3(performance):
              'OPL3 4-op voice operator waveform (sine)')
 
     for lane in sorted(by_lane):
-        form, channels = allocation[lane]
+        form, channels, extras = allocation[lane]
         lane_units = []
         for unit in sorted(by_lane[lane],
                            key=lambda u: (u.start_sample, u.unit_id)):
@@ -751,7 +851,23 @@ def project_4op_opl3(performance):
                 algorithm = voice.get('algorithm') or 0
                 level = _at(unit.volume_curve, sample)
                 hz = _at(unit.pitch_curve, sample)
-                layout = _layout(form, channels, algorithm, voice['operators'])
+                expand = (unit.end_sample > unit.start_sample
+                          and _tl(voice['operators'][0]) < 64)
+                layout = _layout(form, channels, algorithm,
+                                 voice['operators'], extras, expand)
+                # A voice change inside one unit can shrink the
+                # layout (algorithm 5's spares have nothing to do
+                # in algorithm 3), and a channel the new layout
+                # does not mention would otherwise ring at its old
+                # pitch until the gate ends.  Key it off where it
+                # drops out.
+                for dropped in sorted(set(state)
+                                      - {v[0] for v in layout}):
+                    block, fnum = state.pop(dropped)
+                    emit(unit, sample, -0.5, dropped,
+                         0xb0 + dropped % 9,
+                         (block << 2) | (fnum >> 8),
+                         'OPL3 4-op spare channel key off')
                 # The gate-end rewrite below answers for the voice
                 # and layout actually sounding when the gate ends,
                 # not the one the note started with.
@@ -781,6 +897,8 @@ def project_4op_opl3(performance):
                         losses['opl3_4op_front_chain_units'
                                if _front_chain_wins(algorithm, operators)
                                else 'opl3_4op_serial_alg13_units'] += 1
+                    if algorithm == 5 and len(layout) > 1:
+                        losses['opl3_4op_alg5_fanout_units'] += 1
                     if (voice.get('feedback') and not any(
                             carries for _p, _e, connections, _r in layout
                             for _c, _cnt, carries in connections)):
@@ -855,7 +973,9 @@ def project_4op_opl3(performance):
                 if voice is not None:
                     layout = _layout(form, channels,
                                      voice.get('algorithm') or 0,
-                                     voice['operators'])
+                                     voice['operators'], extras,
+                                     unit.end_sample > unit.start_sample
+                                     and _tl(voice['operators'][0]) < 64)
                     for _p, entries, _c, _r in layout:
                         for logical, channel, slot, muted in entries:
                             op = voice['operators'][logical]

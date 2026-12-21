@@ -63,17 +63,72 @@ class FourOpOpl3Tests(unittest.TestCase):
         self.assertEqual(at[(0x5e, 0x4b)], 10)
         self.assertIn(bytes((0x5f, 0x04, 1)), [r['command'] for r in rows])
 
-    def test_algorithms5_and6_keep_carriers_and_lose_feedback(self):
-        for algorithm in (5, 6):
-            rows, losses, _ = project_4op_opl3(performance(
-                [unit()], [voice(algorithm=algorithm)]))
-            at = registers(rows, 10)
-            # Shape 3, M2 first, so no feedback field anywhere.
-            self.assertEqual(at[(0x5e, 0xc0)], 0x31)
-            self.assertEqual(at[(0x5e, 0xc3)], 0x31)
-            self.assertEqual([at[(0x5e, 0x20 + off)] & 15
-                              for off in (0, 3, 8, 11)], [3, 1, 5, 1])
-            self.assertEqual(losses['opl3_4op_feedback_lost_units'], 1)
+    def test_algorithm5_fans_out_onto_spare_channels(self):
+        # One modulator, three carriers: the group's first stack
+        # keeps M1 (feedback included) into C2, and each spare
+        # leftover channel carries a copy of M1 driving one of
+        # the other carriers.  Without this the three-carrier
+        # shape modulated one carrier, left two as plain sines,
+        # and lost the feedback -- Fantasy Zone's mul-15 FB7 hat
+        # came out as a thin metallic tone instead of noise.
+        rows, losses, plan = project_4op_opl3(performance(
+            [unit()], [voice(algorithm=5)]))
+        self.assertEqual(plan["('source', 0)"]['alg5_channels'], [6, 7])
+        at = registers(rows, 10)
+        self.assertEqual(at[(0x5e, 0xc0)], 0x30 | (5 << 1))
+        self.assertEqual(at[(0x5e, 0xc6)], 0x30 | (5 << 1))
+        self.assertEqual(at[(0x5e, 0xc7)], 0x30 | (5 << 1))
+        # M1 copies (mul 1) drive C1 (mul 5, channel 6) and M2
+        # (mul 3, channel 7); the group's second stack is muted.
+        self.assertEqual([at[(0x5e, 0x20 + off)] & 15
+                          for off in (16, 19, 17, 20)], [1, 5, 1, 3])
+        self.assertEqual(at[(0x5e, 0x40 + 8)], 63)
+        self.assertNotIn('opl3_4op_feedback_lost_units', losses)
+        self.assertEqual(losses['opl3_4op_alg5_fanout_units'], 1)
+        # A dead M1 and a zero-length unit both keep the plain
+        # shape: the first really is sines in the source, and the
+        # second is the crushed performance at time 0 in some
+        # packs, which must not claim spares or grow that chunk.
+        for units, voices in (
+                ([unit()], [voice(algorithm=5, tls=(90, 50, 19, 0))]),
+                ([unit(end=10)], [voice(algorithm=5)])):
+            rows, losses, plan = project_4op_opl3(
+                performance(units, voices))
+            self.assertEqual(
+                plan["('source', 0)"]['alg5_channels'], [])
+            self.assertEqual(registers(rows, 10)[(0x5e, 0xc0)], 0x31)
+
+    def test_algorithm5_spares_never_steal_a_lane(self):
+        # Eight algorithm-5 lanes: six groups and two demotions
+        # stand exactly as before, and only the four leftover
+        # channels nobody needed become spares, one per lane
+        # before any lane gets a second.
+        units = []
+        for ch in range(8):
+            units += [unit(channel=ch, start=10 + 100 * n,
+                           end=90 + 100 * n) for n in range(8 - ch)]
+        _, _, plan = project_4op_opl3(performance(
+            units, [voice(algorithm=5)]))
+        self.assertEqual(sum(p['form'] == '4op' for p in plan.values()), 6)
+        spares = [c for p in plan.values() for c in p['alg5_channels']]
+        self.assertEqual(len(spares), 4)
+        self.assertTrue(all(len(p['alg5_channels']) <= 1
+                            for p in plan.values()))
+        used = [c for p in plan.values() for c in p['channels']]
+        self.assertFalse(set(spares) & set(used))
+
+    def test_algorithm6_keeps_carriers_and_loses_feedback(self):
+        rows, losses, _ = project_4op_opl3(performance(
+            [unit()], [voice(algorithm=6)]))
+        at = registers(rows, 10)
+        # Shape 3, M2 first, so no feedback field anywhere.  The
+        # connection itself is exact here: M2 and C2 really are
+        # unmodulated in the source.
+        self.assertEqual(at[(0x5e, 0xc0)], 0x31)
+        self.assertEqual(at[(0x5e, 0xc3)], 0x31)
+        self.assertEqual([at[(0x5e, 0x20 + off)] & 15
+                          for off in (0, 3, 8, 11)], [3, 1, 5, 1])
+        self.assertEqual(losses['opl3_4op_feedback_lost_units'], 1)
 
     def test_secondaries_never_take_pitch_or_keys(self):
         rows, _, _ = project_4op_opl3(performance(
