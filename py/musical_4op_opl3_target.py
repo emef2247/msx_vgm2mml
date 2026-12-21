@@ -24,7 +24,8 @@ share everything in this module except the ALG_1_3 table below.
 
 Parameter values travel by the measured December law the
 listening material used, not by identity: TL is near-identity
-until the YMF262's floor, AR and D1R halve, SL gains one step,
+until the YMF262's floor, AR halves, the decays take the
+KS-aware rate law below, SL gains one step,
 RR carries as a value, and KS becomes the one-bit KSR by a
 threshold.  The source volume curve attenuates the source
 carriers only, before the TL law, exactly as the source register
@@ -112,8 +113,31 @@ def _law_ar(value):
     return 0 if not value else min(15, max(1, round(value / 2)))
 
 
-def _law_dr(value):
-    return min(15, round((value or 0) / 2))
+def _law_dr(value, ks=0):
+    # Decay rate law, shared by D1R and D2R (2026-12-21, from the
+    # GENPEI hardware recordings and the circuit equations in
+    # IKAOPM's EG and Nuked-OPL3).  The halving this replaces had
+    # the right step size and the wrong origin: at KS 0-2 the
+    # YMF262 decayed two to four times as fast as the source,
+    # while KS 3 ran slightly slow, so the offset has to see KS.
+    # With the caps, this picks the nearest YMF262 step at every
+    # point of the mid-pitch rate table the analysis produced;
+    # the caps are where the source rate itself saturates.  A
+    # non-zero source rate never lands on 0, because DR=0 does
+    # not mean slowest on the YMF262 -- the operator never leaves
+    # the decay stage, so D1R=1 used to switch the whole decay,
+    # EGT=0 included, off.  The floor remains: slow source rates
+    # (KS 0, D1R/D2R up to 5) all collapse onto 1, the slowest
+    # non-zero the chip has, which still decays about three times
+    # as fast as a KS 0 rate of 2.  KS 3 also moves a lot with
+    # pitch, and the mid-pitch choice here is that compromise.
+    value = value or 0
+    if value <= 0:
+        return 0
+    ks = max(0, min(3, ks or 0))
+    offset = (-2, -1, -2, 2)[ks]
+    cap = (13, 13, 12, 12)[ks]
+    return min(cap, max(1, (value + offset) // 2))
 
 
 def _law_sl(value):
@@ -358,7 +382,7 @@ def project_4op_opl3(performance):
         # D2R experiment (2026-12-21): an operator with D2R uses
         # EGT=0, so the YMF262 keeps decaying past the sustain
         # level at the rate in the RR field, and that field takes
-        # D2R under the same halving as D1R (minimum 1).  The cost
+        # D2R under the same decay law as D1R.  The cost
         # is the true release rate for that operator.  Without
         # D2R the operator keeps EGT=1 and its real RR, except
         # RR=0, which on the YMF262 means never decaying rather
@@ -367,7 +391,7 @@ def project_4op_opl3(performance):
         # the LFO sensitivities remain omissions.
         d2r = 0 if muted else (op.get('d2r') or 0)
         if d2r:
-            egt, release = 0, max(1, _law_dr(d2r))
+            egt, release = 0, _law_dr(d2r, op.get('ks'))
         else:
             egt, release = 1, max(1, min(15, op.get('rr') or 0)) if not muted else 15
         emit(unit, sample, -0.5, channel, 0x20 + offset,
@@ -377,7 +401,7 @@ def project_4op_opl3(performance):
              total_level(voice, algorithm, logical, muted, level),
              'OPL3 4-op voice operator level')
         emit(unit, sample, -0.5, channel, 0x60 + offset,
-             (_law_ar(op.get('ar')) << 4) | _law_dr(op.get('d1r')),
+             (_law_ar(op.get('ar')) << 4) | _law_dr(op.get('d1r'), op.get('ks')),
              'OPL3 4-op voice operator attack/decay')
         emit(unit, sample, -0.5, channel, 0x80 + offset,
              (_law_sl(op.get('d1l')) << 4) | release,
