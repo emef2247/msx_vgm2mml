@@ -379,24 +379,102 @@ def _layout(form, channels, algorithm, operators=None):
              [(channel, cnt, feedback)], 3)]
 
 
-def _demotion_loss(algorithm, operators, level):
+def _opm_decay_db_s(parameter, ks):
+    """OPM decay rate in dB/s at mid pitch, from the circuit.
+
+    The equations are IKAOPM's EG (time counter, attenrate, the
+    delta weights, TL<<3), the same derivation the December rate
+    table used, not an emulator render.  R is 2*parameter plus
+    the key-scale add, taken at a mid-pitch key code because the
+    pricing below only ranks lanes against each other and a
+    per-note pitch would make one timbre price differently by
+    register.  OPNA lanes go through the same table here: its EG runs off
+    a different clock, so the absolute rates are OPM's, and that wants its own check
+    before this pricing is trusted on OPNA songs.
+    """
+    if not parameter:
+        return 0.0
+    tick = 3579580 / 64 / 3
+    rate = min(63, 2 * parameter + (1, 3, 7, 15)[max(0, min(3, ks or 0))])
+    if rate >= 48:
+        base = {12: 1, 13: 2, 14: 4, 15: 8}[rate >> 2]
+        if (rate >> 2) == 15:
+            step = 8
+        else:
+            intensity = [0, .25, .5, .75][rate & 3]
+            step = base * (1 - intensity) + base * 2 * intensity
+        return step * tick * 0.09375
+    probability = sum(2.0 ** -a for a in range(1, 15)
+                      if (rate + 4 * a) % 64 in (48, 49, 50, 51, 54, 55, 57, 59))
+    return probability * tick * 0.09375
+
+
+def _envelope_seconds(operator, gate):
+    """Integral of one operator's decay amplitude over a gate.
+
+    Amplitude is 1 at the peak and the attack is not modelled,
+    so a slow-attack operator still prices as if it were there
+    from the first sample.  D1L runs 3 dB a step except 15,
+    which the EG compares as 93 dB.  A floor of 0 means the
+    second decay starts at once, whatever D1R says.
+    """
+    if gate <= 0:
+        return 0.0
+    d1l = operator.get('d1l') or 0
+    floor = 93.0 if d1l >= 15 else 3.0 * d1l
+    first = _opm_decay_db_s(operator.get('d1r'), operator.get('ks'))
+    second = _opm_decay_db_s(operator.get('d2r'), operator.get('ks'))
+    k = math.log(10) / 20
+    if floor == 0:
+        switch = 0.0
+    elif first == 0:
+        return gate
+    else:
+        switch = floor / first
+    total = 0.0
+    head = min(gate, switch)
+    if head:
+        total += (1 - math.exp(-k * first * head)) / (k * first) if first else head
+    if gate > switch:
+        start = math.exp(-k * floor)
+        rest = gate - switch
+        total += (start * (1 - math.exp(-k * second * rest)) / (k * second)
+                  if second else start * rest)
+    return total
+
+
+def _demotion_loss(algorithm, operators, level, gate):
     """What one note loses when its lane drops to a 2-op pair.
 
-    Amplitude, not operator count: each lost component counts at
-    10^(-0.75*TL/20), the source's own TL law, and a chain counts
-    at its bottleneck rather than at its loudest operator.  That
-    distinction is the whole point -- a TL3 M1 behind a TL56 C1
-    looks precious operator by operator and costs almost nothing
-    to drop, while a TL24 C1 in a four-operator body is the body.
-    A lost carrier takes the note's volume level as well, because
-    the source level curve attenuated it; a lost modulator does
-    not.  Envelopes stay out of it.  A deep sustain floor behind a
-    slow first decay is still near its peak for most of a note, so
-    discounting by D1L would call live gloss dead.
+    Amplitude integrated over the gate, in amplitude-seconds:
+    each lost component counts at 10^(-0.75*TL/20), the source's
+    own TL law, times the integral of its own decay envelope,
+    and a chain counts at its bottleneck rather than at its
+    loudest operator.  That distinction is the whole point -- a
+    TL3 M1 behind a TL56 C1 looks precious operator by operator
+    and costs almost nothing to drop, while a TL24 C1 in a
+    four-operator body is the body.  A lost carrier takes the
+    note's volume level as well, because the source level curve
+    attenuated it; a lost modulator does not.
+
+    2026-12-21: gate time alone used to stand in for
+    the envelope, on the grounds that a deep floor behind a slow
+    first decay is still near its peak for most of a note.  The
+    integral keeps that property -- it is the actual amplitude,
+    not a D1L discount -- and it fixes the case gate time got
+    wrong.  In GENPEI10 four metallic notes with a 1.44-second
+    gate and D1R28 held 82-88% of four lanes' loss and kept all
+    four in four-op groups, while the low bass lane that was
+    still sounding through the main section demoted and lost its
+    feedback and its 500 Hz-and-up harmonics.  What the integral
+    still does not see is the carrier in front of a modulator:
+    a live modulator behind a carrier that died in 50 ms prices
+    as live.  Attack is not modelled either.
     """
     def amp(logical, carrier=False):
         tl = _tl(operators[logical]) + ((level or 0) if carrier else 0)
-        return 10 ** (-0.75 * max(0, tl) / 20)
+        return (10 ** (-0.75 * max(0, tl) / 20)
+                * _envelope_seconds(operators[logical], gate))
     if algorithm == 0:
         return amp(1)
     if algorithm == 1:
@@ -423,11 +501,10 @@ def _lane_facts(units, voices):
         voice = _voice(voices.get(_at(unit.voice_curve,
                                       unit.start_sample)))
         if voice:
-            loss += ((unit.end_sample - unit.start_sample)
-                     * _demotion_loss(voice.get('algorithm') or 0,
-                                      voice['operators'],
-                                      _at(unit.volume_curve,
-                                          unit.start_sample)))
+            loss += _demotion_loss(
+                voice.get('algorithm') or 0, voice['operators'],
+                _at(unit.volume_curve, unit.start_sample),
+                (unit.end_sample - unit.start_sample) / 44100)
         times = sorted({unit.start_sample,
                         *(at for at, _ in unit.voice_curve
                           if unit.start_sample <= at < unit.end_sample)})
