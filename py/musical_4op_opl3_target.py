@@ -16,11 +16,23 @@ feedback, because feedback only exists on op1; algorithm 7 uses
 shape 3 in logical order, where C1 stops sounding as itself and
 becomes M2's modulator, since no four-op shape has four carriers.
 Algorithms 1-3 have no such answer: each sums two modulators
-into one operator, and a YMF262 shape never does that.  The
-owner heard the candidates as single notes and as a full song
-and got opposite answers from each, so the converter carries
-them as separate dev branches for him to try.  The branches
-share everything in this module except the ALG_1_3 table below.
+into one operator, and a YMF262 shape never does that.  Three
+candidate branches (plain serial, candidate 2's extra carrier,
+and through's dropped input) stay untouched as the comparison
+the owner already recorded; this integrated branch is what the
+2026-12-21 recording analysis said to keep from each.  The
+serial shape is the default, because it keeps every operator,
+the feedback, and every envelope, and only reroutes one input
+through the chain -- on the recordings that was the safest
+floor and plainly the closest answer where the dropped chain
+carried the gloss (GENPEI08, 35 of 36 segments, and 14 in the
+same direction).  The one case serial cannot do is a front
+chain that is the body behind a weak middle operator, which
+chokes it to a sine; there the stronger chain stands alone.
+No shape here invents a carrier, so candidate 2's defect -- an
+in-song volume fade reaching only the source carrier while the
+invented one sounds on in quiet sections -- is absent by
+construction rather than patched around.
 
 Parameter values travel by the measured December law the
 listening material used, not by identity: TL is near-identity
@@ -60,21 +72,60 @@ import math
 from musical_fm_target import _at
 from musical_opl3_target import _command, _pitch
 
-# The one table the three dev branches differ in.  Each entry is
-# (YMF262 shape, muted logical operators), logical operators
-# numbered M1=0, C1=1, M2=2, C2=3, and shapes numbered
-# (CNT primary << 1) | CNT secondary: 0 is the serial chain, 1
-# two stacks, 2 a carrier beside a chain of three, 3 a carrier,
-# a pair and a carrier.
+# Shapes are numbered (CNT primary << 1) | CNT secondary: 0 is
+# the serial chain, 1 two stacks, 2 a carrier beside a chain of
+# three, 3 a carrier, a pair and a carrier.  Logical operators
+# are M1=0, C1=1, M2=2, C2=3.
 #
-# Candidate 2 through: the input that does not fit drops instead
-# of being rerouted, and the chain that remains is the source's
-# own.  Algorithms 1 and 2 drop M1 and keep C1 into M2 into C2;
-# algorithm 3 drops M1 and C1 and keeps M2 into C2.  Muting the
-# dropped operators inside the serial shape is what leaves that
-# chain exact, and it costs the feedback along with M1.
-VARIANT = 'cand2_through'
-ALG_1_3 = {1: (0, (0,)), 2: (0, (0,)), 3: (0, (0, 1))}
+# Algorithms 1-3, integrated: serial by default, the stronger
+# chain alone when the input serial would choke is clearly the
+# body.  "Clearly" is 12 TL steps, about 9 dB, between the two
+# inputs that compete for the same operator: algorithm 1 weighs
+# M1 against C1 (both feed M2), algorithm 2 weighs M1's direct
+# input against M2, and algorithm 3 weighs C1 against M2.  TL
+# alone cannot call the comparable cases -- GENPEI's P8 has M1
+# and M2 a step apart, but one is the mul-7 gloss and the other
+# the mul-1 body, and P5 keeps both chains alive -- so the
+# margin exists to leave those on the serial default, which
+# keeps all four operators, instead of flipping a coin with a
+# threshold.  The inventory showed a real gap to put it in: the
+# front-body timbres (P1, P9, P13, P15, P17) sit 15 to 66 steps
+# apart and everything else at 11 or less.  A dead middle
+# operator is covered by the same comparison, since the live
+# chain then wins by a wide margin.
+#
+# The stronger-chain shapes keep the source's own chain and mute
+# the rest.  Algorithm 2's front chain is M1 straight into C2,
+# placed as the first of two stacks so M1 stays op1 and keeps
+# its feedback, which is usually the brightness itself.  The
+# three-operator chains (algorithm 1's M1 into M2 into C2, and
+# algorithm 3's M1 into C1 into C2) sit in the
+# serial shape behind a muted op1, because no YMF262 shape
+# offers a chain of three starting at op1; the feedback goes
+# with that, and there is no shape that saves both.
+VARIANT = 'integrated'
+_CHAIN_MARGIN = 12
+# (competing inputs as (front, retained), stronger-chain shape,
+# muted logical, logical operators in op1..op4)
+_ALG_1_3_FRONT = {
+    1: ((0, 1), 0, (1,), (1, 0, 2, 3)),
+    2: ((0, 2), 1, (1, 2), (0, 3, 1, 2)),
+    3: ((1, 2), 0, (2,), (2, 0, 1, 3)),
+}
+
+
+def _tl(operator):
+    value = operator.get('tl')
+    return 127 if value is None else value
+
+
+def _front_chain_wins(algorithm, operators):
+    """True when the front input is clearly the body."""
+    if algorithm not in _ALG_1_3_FRONT or not operators:
+        return False
+    front, retained = _ALG_1_3_FRONT[algorithm][0]
+    return _tl(operators[front]) <= _tl(operators[retained]) - _CHAIN_MARGIN
+
 
 # Register banks hold M1, M2, C1, C2; the chain runs M1, C1, M2,
 # C2.  Every table below speaks logical order.
@@ -164,15 +215,13 @@ def _voice(voice):
     return parameters
 
 
-def _group_shape(algorithm):
+def _group_shape(algorithm, operators=None):
     """(shape, muted logical, logical operators in op1..op4)."""
     if algorithm in (1, 2, 3):
-        if algorithm not in ALG_1_3:
-            raise ValueError(
-                'algorithms 1-3 need a candidate branch; this is '
-                'the common base, which deliberately does not pick one')
-        shape, muted = ALG_1_3[algorithm]
-        return shape, tuple(muted), (0, 1, 2, 3)
+        if _front_chain_wins(algorithm, operators):
+            _inputs, shape, muted, order = _ALG_1_3_FRONT[algorithm]
+            return shape, tuple(muted), order
+        return 0, (), (0, 1, 2, 3)
     if algorithm == 0:
         return 0, (), (0, 1, 2, 3)
     if algorithm == 4:
@@ -184,7 +233,7 @@ def _group_shape(algorithm):
     return 3, (), (0, 1, 2, 3)
 
 
-def _layout(form, channels, algorithm):
+def _layout(form, channels, algorithm, operators=None):
     """The chip voices one note takes, in the lane's fixed form.
 
     Each voice is (pitch channel, [(logical, channel, slot,
@@ -196,7 +245,7 @@ def _layout(form, channels, algorithm):
     """
     if form == '4op':
         primary, secondary = channels
-        shape, muted, order = _group_shape(algorithm)
+        shape, muted, order = _group_shape(algorithm, operators)
         slots = ((primary, 0), (primary, 1), (secondary, 0),
                  (secondary, 1))
         operators = [(logical, channel, slot, logical in muted)
@@ -224,7 +273,17 @@ def _layout(form, channels, algorithm):
     # 5, and in 6 and 7 C2 has no modulator, so M2 joins it as a
     # second carrier rather than being invented into one.
     channel = channels[0]
-    if algorithm == 5:
+    if algorithm == 2 and _front_chain_wins(algorithm, operators):
+        # M1 was the body and M2 the weak middle, so the demoted
+        # pair is M1 into C2, feedback included, not the last
+        # stage that choked it.
+        pair, cnt, feedback = (0, 3), 0, True
+    elif algorithm == 3 and _front_chain_wins(algorithm, operators):
+        # One modulator is all a demoted lane gets; C1 is the
+        # front chain's output, so it stands in for that chain
+        # (unmodulated, and without M1's feedback).
+        pair, cnt, feedback = (1, 3), 0, False
+    elif algorithm == 5:
         pair, cnt, feedback = (0, 3), 0, True
     elif algorithm in (6, 7):
         pair, cnt, feedback = (2, 3), 1, False
@@ -438,7 +497,7 @@ def project_4op_opl3(performance):
                 algorithm = voice.get('algorithm') or 0
                 level = _at(unit.volume_curve, sample)
                 hz = _at(unit.pitch_curve, sample)
-                layout = _layout(form, channels, algorithm)
+                layout = _layout(form, channels, algorithm, voice['operators'])
                 if not counted:
                     counted = True
                     operators = voice['operators']
@@ -456,6 +515,10 @@ def project_4op_opl3(performance):
                     if any(o.get('dt2') for i, o in enumerate(operators)
                            if i not in references):
                         losses['opl3_4op_dt2_other_omitted_units'] += 1
+                    if algorithm in (1, 2, 3):
+                        losses['opl3_4op_front_chain_units'
+                               if _front_chain_wins(algorithm, operators)
+                               else 'opl3_4op_serial_alg13_units'] += 1
                     if (voice.get('feedback') and not any(
                             carries for _p, _e, connections, _r in layout
                             for _c, _cnt, carries in connections)):
