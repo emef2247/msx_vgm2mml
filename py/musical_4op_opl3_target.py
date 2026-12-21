@@ -29,8 +29,7 @@ RR carries as a value, and KS becomes the one-bit KSR by a
 threshold.  The source volume curve attenuates the source
 carriers only, before the TL law, exactly as the source register
 values did; an operator a candidate shape happens to make
-audible keeps its own TL.  DT1, D2R (EGT=1, so long notes hold
-instead of sagging), SSG-EG, the LFO sensitivities, OPNA ch2's
+audible keeps its own TL.  DT1, SSG-EG, the LFO sensitivities, OPNA ch2's
 per-operator frequencies and per-operator keying are omitted.
 DT2 is the one omission that cannot be plain: on a carrier it
 sits 600 to 950 cents off, which would break the unison the
@@ -356,10 +355,23 @@ def project_4op_opl3(performance):
         multiple = 1 if multiple is None else multiple
         if multiple in (11, 13, 14):
             multiple = 15 if multiple == 14 else 12
-        # EGT=1 and no AM or vibrato: D2R and the LFO
-        # sensitivities are omissions, not approximations.
+        # D2R experiment (2026-12-21): an operator with D2R uses
+        # EGT=0, so the YMF262 keeps decaying past the sustain
+        # level at the rate in the RR field, and that field takes
+        # D2R under the same halving as D1R (minimum 1).  The cost
+        # is the true release rate for that operator.  Without
+        # D2R the operator keeps EGT=1 and its real RR, except
+        # RR=0, which on the YMF262 means never decaying rather
+        # than the source's slowest rate, so it rises to 1.
+        # Muted operators stay as they were.  No AM or vibrato:
+        # the LFO sensitivities remain omissions.
+        d2r = 0 if muted else (op.get('d2r') or 0)
+        if d2r:
+            egt, release = 0, max(1, _law_dr(d2r))
+        else:
+            egt, release = 1, max(1, min(15, op.get('rr') or 0)) if not muted else 15
         emit(unit, sample, -0.5, channel, 0x20 + offset,
-             (1 << 5) | ((1 if (op.get('ks') or 0) >= 2 else 0) << 4)
+             (egt << 5) | ((1 if (op.get('ks') or 0) >= 2 else 0) << 4)
              | multiple, 'OPL3 4-op voice operator flags')
         emit(unit, sample, -0.5, channel, 0x40 + offset,
              total_level(voice, algorithm, logical, muted, level),
@@ -368,7 +380,7 @@ def project_4op_opl3(performance):
              (_law_ar(op.get('ar')) << 4) | _law_dr(op.get('d1r')),
              'OPL3 4-op voice operator attack/decay')
         emit(unit, sample, -0.5, channel, 0x80 + offset,
-             (_law_sl(op.get('d1l')) << 4) | min(15, op.get('rr') or 0),
+             (_law_sl(op.get('d1l')) << 4) | release,
              'OPL3 4-op voice operator sustain/release')
         emit(unit, sample, -0.5, channel, 0xe0 + offset, 0,
              'OPL3 4-op voice operator waveform (sine)')
@@ -409,7 +421,7 @@ def project_4op_opl3(performance):
                     if any(o.get('dt1') for o in operators):
                         losses['opl3_4op_dt1_omitted_units'] += 1
                     if any(o.get('d2r') for o in operators):
-                        losses['opl3_4op_d2r_omitted_units'] += 1
+                        losses['opl3_4op_d2r_as_egt0_release_units'] += 1
                     if any(o.get('ssg_eg_enabled') for o in operators):
                         losses['opl3_4op_ssg_eg_omitted_units'] += 1
                     if voice.get('pms') or voice.get('ams'):
