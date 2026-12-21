@@ -661,8 +661,13 @@ def project_4op_opl3(performance):
         # D2R experiment (2026-12-21): an operator with D2R uses
         # EGT=0, so the YMF262 keeps decaying past the sustain
         # level at the rate in the RR field, and that field takes
-        # D2R under the same decay law as D1R.  The cost
-        # is the true release rate for that operator.  Without
+        # D2R under the same decay law as D1R.  The gate-end
+        # rewrite below hands the field back to the true release
+        # rate before the key-off, so the cost the December rule
+        # carried -- rests filled with the previous note, which
+        # GENPEI's gapless driver never showed and Fantasy Zone
+        # showed everywhere -- is only paid while the gate runs.
+        # Without
         # D2R the operator keeps EGT=1 and its real RR, except
         # RR=0, which on the YMF262 means never decaying rather
         # than the source's slowest rate, so it rises to 1.
@@ -690,6 +695,7 @@ def project_4op_opl3(performance):
 
     for lane in sorted(by_lane):
         form, channels = allocation[lane]
+        lane_units = []
         for unit in sorted(by_lane[lane],
                            key=lambda u: (u.start_sample, u.unit_id)):
             pitch_values = [_at(unit.pitch_curve, unit.start_sample),
@@ -699,6 +705,33 @@ def project_4op_opl3(performance):
                    for hz in pitch_values):
                 losses['opl3_4op_unknown_pitch_units_muted'] += 1
                 continue
+            lane_units.append(unit)
+        starts = [u.start_sample for u in lane_units]
+
+        def leaves_idle(position, unit):
+            if (performance.song_loop_sample is not None
+                    and unit.end_sample == performance.end_sample
+                    and dict(unit.parameters).get('termination')
+                    == 'source_observation_end'):
+                return False
+            if any(other is not unit
+                   and other.start_sample <= unit.end_sample < other.end_sample
+                   for other in lane_units):
+                return False
+            if unit.end_sample > unit.start_sample:
+                following = next((s for s in starts
+                                  if s >= unit.end_sample), None)
+                return following is None or following - unit.end_sample >= 44
+            if position + 1 == len(lane_units):
+                return True
+            return starts[position + 1] - unit.start_sample >= 44
+
+        # A lane that never rewrites also never needs the loop-point
+        # restore below, which is what keeps gapless songs
+        # byte-identical rather than merely equivalent.
+        lane_rewrites = any(leaves_idle(i, u)
+                            for i, u in enumerate(lane_units))
+        for position, unit in enumerate(lane_units):
             times = sorted({unit.start_sample,
                             *(at for curve in (unit.pitch_curve,
                                                unit.volume_curve,
@@ -708,6 +741,7 @@ def project_4op_opl3(performance):
             state = {}
             previous = (object(), object(), object())
             counted = False
+            sounding = None
             for sample in times:
                 voice_id = _at(unit.voice_curve, sample)
                 voice = _voice(voices.get(voice_id))
@@ -718,6 +752,10 @@ def project_4op_opl3(performance):
                 level = _at(unit.volume_curve, sample)
                 hz = _at(unit.pitch_curve, sample)
                 layout = _layout(form, channels, algorithm, voice['operators'])
+                # The gate-end rewrite below answers for the voice
+                # and layout actually sounding when the gate ends,
+                # not the one the note started with.
+                sounding = (voice, layout)
                 if not counted:
                     counted = True
                     operators = voice['operators']
@@ -798,15 +836,130 @@ def project_4op_opl3(performance):
             # in a song that loops, is still sounding when the
             # loop comes round; inventing a key-off at the final
             # sample would cut it on every repeat after the first.
+            # A note spanning the loop point needs its D2R state
+            # written there.  Its setup sits before the loop, so a
+            # repeat never replays it, and the final note's
+            # gate-end rewrite would otherwise be the state the
+            # repeat inherits -- seven key-ons across Fantasy Zone
+            # decayed at the true release instead of D2R until the
+            # next setup, which the file audit caught.  The writer
+            # clears its dedup cache at the loop point, so this
+            # write reaches the chip on the first pass too, where
+            # it repeats the value already there.  Other registers
+            # of a spanning note have the same pre-existing
+            # exposure and are not this rule's to repair.
+            loop = performance.song_loop_sample
+            if (lane_rewrites and loop is not None
+                    and unit.start_sample < loop < unit.end_sample):
+                voice = _voice(voices.get(_at(unit.voice_curve, loop)))
+                if voice is not None:
+                    layout = _layout(form, channels,
+                                     voice.get('algorithm') or 0,
+                                     voice['operators'])
+                    for _p, entries, _c, _r in layout:
+                        for logical, channel, slot, muted in entries:
+                            op = voice['operators'][logical]
+                            if muted or not op.get('d2r'):
+                                continue
+                            emit(unit, loop, -0.75, channel,
+                                 0x80 + _OFFSETS[channel % 9] + 3 * slot,
+                                 (_law_sl(op.get('d1l')) << 4)
+                                 | _law_dr(op['d2r'], op.get('ks')),
+                                 'OPL3 4-op second decay at loop point')
             held_loop = (performance.song_loop_sample is not None
                          and unit.end_sample == performance.end_sample
                          and dict(unit.parameters).get('termination')
                          == 'source_observation_end')
+            if held_loop or not state:
+                continue
+            order = -1 if unit.end_sample > unit.start_sample else 1
+            # Hand the RR field back to the true release rate
+            # just before the key-off (2026-12-22, Fantasy Zone).
+            # While the gate ran, EGT=0 with D2R in that field was
+            # the second decay; left there, it also became the
+            # release, so a D2R3/RR9 carrier rang through rests at
+            # about 2.8 dB/s instead of hundreds.  Nothing here is
+            # invented: the source had both rates, and the YMF262
+            # holds them one at a time, so the projection writes
+            # each one for the stretch where it applies.  The next
+            # unit always re-emits its full voice, and because the
+            # rewrite changed 80h, the writer's dedup lets that
+            # setup write through even when the patch never
+            # changed -- D2R is back before the next key-on.
+            #
+            # The rewrite shares the key-off's order and goes in
+            # first, so the writer's stable sort keeps each voice's
+            # rewrite beside its own key-off.  A separate earlier
+            # order would gather every lane's rewrites at the head
+            # of the tick, and with EGT=0 the fast rate would be
+            # the sounding decay for as long as the rest of the
+            # chunk takes to reach the chip.
+            #
+            # Only a key-off that leaves the lane idle for at least
+            # a millisecond gets one.  Drivers put an ordinary
+            # articulation one or two samples before the next note
+            # (GENPEI and Fantasy Zone both, measured), while a
+            # real rest in the same packs runs 5 ms and up, so a
+            # millisecond sits in an empty valley between the two
+            # rather than on a boundary either kind crowds.  The
+            # envelope agrees with that placement: inside a
+            # millisecond the melody case that started this
+            # (D2R3/RR9, about 730 dB/s against 3) moves under
+            # 1 dB, and a gap that short is not realized reliably
+            # on hardware anyway, because the same-tick chunk
+            # carrying the key-off and the next key-on takes a
+            # comparable time to reach the chip.  The fastest
+            # releases could move more on paper, but those belong
+            # to drum operators already deeply decayed by their
+            # key-off.  Keeping articulation untouched also keeps
+            # gapless music byte-identical apart from the notes
+            # that genuinely leave a lane idle, which is the
+            # non-regression evidence that matters here.
+            #
+            # A zero-length unit that another unit at the same tick
+            # supersedes never qualifies -- the trimmed previous
+            # performances crushed at time 0 in some packs are
+            # hundreds of those per lane, and rewriting each would
+            # grow an already huge chunk to change state the next
+            # setup overwrites in the same tick.  The last unit at
+            # such a tick is different: its key-off is what leaves
+            # the lane, and the lane may then sit idle for seconds,
+            # so it takes the same millisecond test as any note.  A
+            # lane's final note always qualifies, since what follows
+            # it is the end of the song or the loop coming round.
+            # One more condition came from auditing real files: a
+            # lane is not idle while another unit spans this tick.
+            # Some packs start a real note at time 0 underneath the
+            # crushed performance, and the last phantom's rewrite
+            # then landed on that note's registers, where a later
+            # pitch change re-keyed it without a voice setup to put
+            # D2R back (seven key-ons across Fantasy Zone).
+            idle = leaves_idle(position, unit)
+            if idle and sounding is not None:
+                voice, layout = sounding
+                rewritten = False
+                for _pitch_channel, entries, _c, _ref in layout:
+                    for logical, channel, slot, muted in entries:
+                        op = voice['operators'][logical]
+                        if muted or not op.get('d2r'):
+                            continue
+                        # The true release takes the same law as an
+                        # operator without D2R -- identity, clamped
+                        # 1-15, RR=0 rising to 1 because 0 never
+                        # decays on the YMF262 -- so one voice does
+                        # not carry two release conventions.
+                        release = max(1, min(15, op.get('rr') or 0))
+                        if release == _law_dr(op['d2r'], op.get('ks')):
+                            continue
+                        emit(unit, unit.end_sample, order, channel,
+                             0x80 + _OFFSETS[channel % 9] + 3 * slot,
+                             (_law_sl(op.get('d1l')) << 4) | release,
+                             'OPL3 4-op true release at gate end')
+                        rewritten = True
+                if rewritten:
+                    losses['opl3_4op_release_restored_units'] += 1
             for pitch_channel, (block, fnum) in sorted(state.items()):
-                if held_loop:
-                    break
-                emit(unit, unit.end_sample,
-                     -1 if unit.end_sample > unit.start_sample else 1,
+                emit(unit, unit.end_sample, order,
                      pitch_channel, 0xb0 + pitch_channel % 9,
                      (block << 2) | (fnum >> 8), 'OPL3 4-op gate end')
     return rows, losses, plan

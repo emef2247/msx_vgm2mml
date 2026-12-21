@@ -13,14 +13,16 @@ ROOT = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(ROOT / 'py'))
 from native_music import NativeDevice, NativeVoice, NativeUnit, NativePerformance
 from musical_4op_opl3_target import PAIRS, project_4op_opl3
-from musical_variants import _is_init, project_variant
+from musical_variants import _is_init, _write, project_variant
 
 
 def voice(identity='v', algorithm=0, feedback=5, tls=(36, 50, 19, 0),
-          muls=(1, 3, 5, 1), dt2=(0, 0, 0, 0)):
+          muls=(1, 3, 5, 1), dt2=(0, 0, 0, 0), d2rs=(0, 0, 0, 0),
+          rrs=(7, 7, 7, 7)):
     # Register banks M1, M2, C1, C2, as the musical layer holds them.
     operators = tuple(tuple(dict(dt1=0, dt2=dt2[i], mul=muls[i], tl=tls[i],
-        ks=0, ar=31, am_enabled=0, d1r=10, d2r=0, d1l=4, rr=7).items())
+        ks=0, ar=31, am_enabled=0, d1r=10, d2r=d2rs[i], d1l=4,
+        rr=rrs[i]).items())
         for i in range(4))
     return NativeVoice(identity, 'source', 'fm', tuple(dict(
         algorithm=algorithm, feedback=feedback, operators=operators,
@@ -143,6 +145,58 @@ class FourOpOpl3Tests(unittest.TestCase):
         keys = [r for r in rows if not _is_init(r)
                 and 0xb0 <= r['command'][1] <= 0xb8 and r['command'][2] & 0x20]
         self.assertEqual(len(keys), 6)
+
+
+    def test_true_release_returns_before_the_key_off_and_d2r_after_it(self):
+        import tempfile
+        # C2 carries the Fantasy Zone melody shape, D2R3 with RR9;
+        # the other operators have no D2R, so only C2 rewrites.
+        voices = [voice(d2rs=(0, 0, 0, 3), rrs=(7, 7, 7, 9))]
+        units = [unit(start=10, end=90), unit(start=200, end=280)]
+        p = performance(units, voices)
+        rows, losses, _ = project_4op_opl3(p)
+        with tempfile.TemporaryDirectory() as tmp:
+            written = _write(p, rows, b'', Path(tmp) / 'x.vgm')
+        emitted = [r for r in written if r['emitted']]
+        sustain = [(r['sample'], r['command'][2]) for r in emitted
+                   if r['command'][:2] == bytes((0x5e, 0x8b))]
+        # Setup holds D2R (RR field 1), the gate end holds the true
+        # release (9), and the unchanged patch's next setup still
+        # reaches the chip because the rewrite moved the dedup
+        # cache -- that third write is the one the rule stands on.
+        self.assertEqual(sustain, [(10, 0x41), (90, 0x49), (200, 0x41),
+                                   (280, 0x49)])
+        at_end = [r for r in emitted if r['sample'] == 90]
+        self.assertEqual([r['command'][1] for r in at_end], [0x8b, 0xb0])
+        self.assertEqual(losses['opl3_4op_release_restored_units'], 2)
+
+    def test_only_a_key_off_that_leaves_the_lane_idle_rewrites(self):
+        voices = [voice(d2rs=(0, 0, 0, 3), rrs=(7, 7, 7, 9))]
+        def rewrites(units, **changes):
+            p = replace(performance(units, voices), **changes)
+            rows, _, _ = project_4op_opl3(p)
+            return [r for r in rows
+                    if r['reason'] == 'OPL3 4-op true release at gate end']
+        # A successor on the same sample leaves no release to act.
+        self.assertEqual([r['sample'] for r in rewrites(
+            [unit(start=10, end=90), unit(start=90, end=180)])], [180])
+        # Zero-length units crushed at one tick: only the last one's
+        # key-off leaves the lane, so only it rewrites.
+        crushed = [unit(start=0, end=0, identity=f'z{n}') for n in range(5)]
+        crushed.append(unit(start=500, end=580))
+        self.assertEqual([r['unit_id'] for r in rewrites(crushed)],
+                         ['z4', 'u0-500'])
+        # A note held through the loop gets no invented key-off and
+        # no rewrite either.
+        held = unit(start=10, end=1000,
+                    parameters=(('termination', 'source_observation_end'),))
+        self.assertEqual(rewrites([held], song_loop_sample=100), [])
+        # A real note spanning the crushed tick owns the lane, so
+        # the last phantom must not rewrite its registers.
+        spanning = [unit(start=0, end=0, identity='z0'),
+                    unit(start=0, end=400, identity='real')]
+        self.assertEqual([r['unit_id'] for r in rewrites(spanning)],
+                         ['real'])
 
 
 if __name__ == '__main__':
