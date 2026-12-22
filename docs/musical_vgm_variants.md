@@ -56,7 +56,7 @@ rhythm unit instead of the FM one-shot table.
 | makoto | YM2608 at 8 MHz, plus native YM2413 and AY PSG |
 | misato | The makoto composition on the Misato (OPN3) cartridge: YM2608 at 8 MHz with no ADPCM unit, so PCM content has no destination and percussion plays on the native rhythm unit, plus native YM2413 and AY PSG |
 | msxaudio | Y8950 FM as the main target: YM2413 projected to Y8950 FM (the commercially observed conversion table) and its native rhythm unit, native Y8950 retained, Y8950 Delta-T for PCM, plus PSG. NES APU / FDS and HuC6280 waveform voices project through the four-harmonic wave projection; the nine FM channels hold two four-carrier voices, so further waveform lanes are an explicit omission under `--force` only |
-| opl3 | YMF262 FM as the main target: YM2413 projected to OPL3 FM (the commercially observed conversion table) and its rhythm unit, native Y8950 and YMF262 retained (4-op pairs included), plus PSG. Each SCC, NES APU / FDS and HuC6280 waveform lane takes one 4-op pair in algorithm 3, with its component balance, feedback and modulation depth derived from the measured waveform spectrum; an APU lane doubles onto a pair still free after every lane is placed (WS0 left, WS4 on the twin's sounding operators right), and waveform lanes beyond the six pairs are an explicit omission under `--force` only. No PCM destination |
+| opl3 | YMF262 FM as the main target: YM2413 projected to OPL3 FM (the commercially observed conversion table) and its rhythm unit, native Y8950 and YMF262 retained (4-op pairs included), plus PSG. OPM and OPNA four-operator FM project to the YMF262 four-operator pairs (OPNA rhythm and ADPCM-B have no destination in this profile). Each SCC, NES APU / FDS and HuC6280 waveform lane takes one 4-op pair in algorithm 3, with its component balance, feedback and modulation depth derived from the measured waveform spectrum; an APU lane doubles onto a pair still free after every lane is placed (WS0 left, WS4 on the twin's sounding operators right), and waveform lanes beyond the six pairs are an explicit omission under `--force` only. No PCM destination |
 | layered | YM2151 and YM2608 FM in parallel, plus the YMF262 and Y8950 FM projections where the source admits them, YM2608 ADPCM-B / native rhythm, YM2413 and PSG |
 | **PCM complements: a second or later cartridge adds PCM playback** | |
 | sfg01_makoto | YM2151 FM, YM2608 ADPCM-B / native rhythm, YM2413 and PSG |
@@ -87,7 +87,7 @@ profile; with force, omissions are reported separately for each FM layer.
 The OPL3 (YMF262) and MSX-AUDIO (Y8950) projections join as further layers
 (owner, 2026-11-25) for the sources their base profiles support, with the
 same per-layer entries in `plan.fm_layers`. A layer whose gate or capacity
-does not admit the source (an OPM source, for example, has no OPL3 or Y8950
+does not admit the source (an OPM source, for example, has no Y8950
 projection) is recorded there with its reason instead of failing the whole
 profile. The OPL layers carry their base profiles' rhythm-unit projection
 of OPLL percussion; the shared PSG/OPLL auxiliary lanes and the PCM path
