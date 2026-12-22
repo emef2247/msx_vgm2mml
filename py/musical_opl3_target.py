@@ -20,9 +20,11 @@ established by our own parameter sweep and listening checks
 (see _RHYTHM_KIT).
 Y8950 sources re-emit on
 bank 0 (overflow to bank 1); YMF262 sources re-emit on their own
-channels, four-op pairs included.  Four-op FM sources (OPM/OPNA/
-OPN2) and waveform sources have no OPL3 projection yet; the
-profile reports them unavailable instead of approximating.
+channels, four-op pairs included.  OPM and OPNA four-op FM has
+its own projection in musical_4op_opl3_target, and waveform
+sources go through musical_wave_target; OPN2 still has no OPL3
+projection, so the profile reports it unavailable instead of
+approximating.
 """
 from collections import Counter
 import json

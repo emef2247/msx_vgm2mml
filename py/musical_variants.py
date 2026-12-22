@@ -469,6 +469,27 @@ def _project_msxaudio(performance, *, force=False, dcsg_gain=.25,
     return rows,prefix,dict(losses),plan
 
 
+def _project_4op_opl3(performance, present):
+    """The OPM/OPNA four-op projection, when the chip is free.
+
+    It claims groups and leftover channels alike (see
+    musical_4op_opl3_target), so it does not share the YMF262
+    with OPLL, native or waveform lanes.  No such mixture loses
+    anything by the refusal: before this projection existed a
+    sounding OPM or OPNA made the opl3 profile unavailable and
+    kept the layer out of layered, which is exactly where a
+    mixture still lands.  PSG and SSG lanes are not competition;
+    they ride the auxiliary AY as they always have.
+    """
+    if not present & {'opm','opna'}:return [],Counter(),None
+    competing=sorted(present & {'opll','y8950','ymf262','scc','nesapu','huc6280'})
+    if competing:
+        raise ValueError('opl3 four-op FM does not share the YMF262 with '+', '.join(competing))
+    from musical_4op_opl3_target import project_4op_opl3, VARIANT
+    rows,losses,allocation=project_4op_opl3(performance)
+    return rows,losses,dict(variant=VARIANT,lanes=allocation) if allocation else None
+
+
 def _project_opl3(performance, *, force=False, dcsg_gain=.25,
                   pcm_auxiliary=None, rhythm_tl_offset=0):
     """OPL3 profile: the YMF262 is the primary target.
@@ -493,10 +514,11 @@ def _project_opl3(performance, *, force=False, dcsg_gain=.25,
     reproduction: here reproducibility is deliberately given up
     for a stable, inoffensive voice.  At most six wave lanes fit;
     lanes beyond the pair budget are an explicit omission under
-    --force only.
+    --force only.  OPM and OPNA four-op FM projects through
+    musical_4op_opl3_target when it has the chip to itself.
     """
     from musical_opl3_target import project_opl3_fm
-    allowed={'opll','y8950','ymf262','psg','dcsg','nesapu','huc6280','segapcm','scc'}
+    allowed={'opll','y8950','ymf262','psg','dcsg','nesapu','huc6280','segapcm','scc','opm','opna'}
     # The gate counts sounding devices only: a device that never
     # sounds (an msxplay.com export lists every device) must not
     # fail the profile; a sounding unsupported chip still does.
@@ -510,6 +532,18 @@ def _project_opl3(performance, *, force=False, dcsg_gain=.25,
     fm_rows,fm_losses,allocation=project_opl3_fm(performance,force=force,
         rhythm_tl_offset=rhythm_tl_offset)
     rows.extend(fm_rows);losses.update(fm_losses)
+    four_rows,four_losses,four_plan=_project_4op_opl3(performance,present)
+    rows.extend(four_rows);losses.update(four_losses)
+    if four_plan:
+        plan['four_op']=four_plan
+        # The plain profile is the layer heard alone, and the
+        # layer is FM only: an OPNA's own rhythm and ADPCM stay
+        # with the cartridges that have them (layered keeps both),
+        # so they are counted here rather than dropped quietly.
+        rhythm=sum(1 for e in performance.percussion if by_id[e.device_id] in ('opm','opna'))
+        if rhythm:losses['opl3_native_rhythm_not_projected']+=rhythm
+        packets=sum(1 for packet in performance.pcm_packets if packet.chip=='opna')
+        if packets:losses['opl3_native_opna_adpcm_not_projected']+=packets
     scc_used=set(allocation.values())
     wave_chips={'nesapu','huc6280','scc'}&present
     if wave_chips:
@@ -608,7 +642,7 @@ def _project_opl3_layer(performance, *, force=False, include_psg=False,
     as unavailable instead of failing the whole profile.
     """
     from musical_opl3_target import project_opl3_fm
-    allowed={'opll','y8950','ymf262','psg','dcsg','nesapu','huc6280','segapcm','scc'}
+    allowed={'opll','y8950','ymf262','psg','dcsg','nesapu','huc6280','segapcm','scc','opm','opna'}
     present=_sounding_chips(performance)
     bad=sorted(present-allowed)
     if bad:raise ValueError('opl3 layer has no projection for '+', '.join(bad))
@@ -616,6 +650,13 @@ def _project_opl3_layer(performance, *, force=False, include_psg=False,
     fm_rows,fm_losses,allocation=project_opl3_fm(performance,force=force,
         rhythm_tl_offset=rhythm_tl_offset)
     rows.extend(fm_rows);losses.update(fm_losses)
+    # OPM and OPNA songs finally get this layer (owner,
+    # 2026-12-19): their layered stack was OPM+OPNA only, because
+    # no four-op projection existed.  SSG, rhythm and ADPCM need
+    # nothing here, since the stack's other layers already carry
+    # them.
+    four_rows,four_losses,four_plan=_project_4op_opl3(performance,present)
+    rows.extend(four_rows);losses.update(four_losses)
     scc_used=set(allocation.values())
     wave_allocation={}
     wave_chips={'nesapu','huc6280','scc'}&present
@@ -639,6 +680,7 @@ def _project_opl3_layer(performance, *, force=False, include_psg=False,
         fm_allocation={str(k):v for k,v in allocation.items()},
         waveform_allocation={str(k):v for k,v in wave_allocation.items()},
         losses=dict(losses))
+    if four_plan:plan['four_op']=four_plan
     return _merge_pair_enable(rows),losses,plan
 
 

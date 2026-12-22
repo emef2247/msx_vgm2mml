@@ -176,14 +176,17 @@ class Opl3ProfileTests(unittest.TestCase):
         self.assertGreater(unit.start_sample,0)
         self.assertEqual(unit.end_sample-unit.start_sample,735)
 
-    def test_opm_source_is_unavailable(self):
+    def test_opm_source_projects_to_the_opl3(self):
+        # This asserted 'unavailable' until the four-op projection
+        # landed (2026-12-19); the algorithm-7 note now sounds in
+        # a group, on every candidate branch alike.
         body=b''.join((
             opm(0x20,0xc7),opm(0x38,0x00),opm(0x40,0x00),opm(0x60,0x00),
             opm(0x28,0x4a),opm(0x08,0x78),b'\x62',opm(0x08,0x00)))
         performance,folder=self.build(vgm(body,{0x30:3579545,0x5c:14318180}))
         result=self.export(performance,folder+'/out')['opl3']
-        self.assertEqual(result['status'],'unavailable')
-        self.assertIn('opm',result['reason'])
+        self.assertEqual(result['status'],'success')
+        self.assertIn('four_op',result['plan'])
 
     def test_psg_layered_requires_a_psg_only_source(self):
         body=b''.join((
