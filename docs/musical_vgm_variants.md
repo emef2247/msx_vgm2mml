@@ -307,7 +307,14 @@ delta still zero does not stretch its byte sequence over the silent
 setup span. Stereo volumes fold to mono by their mean.
 
 OPM + SegaPCM inputs use the Makoto, MSX-AUDIO-stacking and layered
-profiles. Each cartridge PCM unit is a single voice: overlapping
+profiles, and the OPL3 profiles. The OPM part projects through the
+four-operator OPL3 route established for OPM sources: the plain
+opl3 profile has no PCM destination, so its PCM content is an
+explicit omission under `--force` (counted as
+`pcm_content_omitted_no_opl3_destination`), while opl3_makoto and
+opl3_msxaudio carry the PCM on their paired cartridge, and the
+opl3 layer of layered carries the OPM part beside the stack's own
+PCM lane. Each cartridge PCM unit is a single voice: overlapping
 assets mix into it, identical encoded windows are shared, and windows
 over the unit's 256 KiB budget are omitted under `--force` with
 explicit loss counts. The makoto/msxaudio and
