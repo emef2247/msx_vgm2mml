@@ -6,6 +6,8 @@ MML/MGSに加え、VGMの生成や、編集用のMML・MIDI（SMF）を出力す
 
 Python 3.10以降が必要です。
 
+入力にはVGMのほか、VGZ（gzip圧縮されたVGM）もそのまま使えます。判定は拡張子ではなく内容のマジックバイトで行います。
+
 ## 使い方
 
 ### VGMファイルを指定して変換
@@ -177,6 +179,8 @@ A tool that analyzes register operations recorded in VGM files, extracts musical
 In addition to MML/MGS output, it supports VGM generation and a Blueprint feature that produces editable MML and MIDI (SMF) files.
 
 Requires Python 3.10 or later.
+
+VGZ files (gzip-compressed VGM) can also be used directly as input. Detection is by the gzip magic bytes, not the file name.
 
 ## Usage
 
